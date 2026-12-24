@@ -6,11 +6,15 @@
  *   GET    /v1/email/inbox/{id}/attachments/{aid}          fetch attachment (base64)
  *   POST   /v1/email/inbox/{id}/mark-read                  mark read
  *
- * Auth: HTTP Basic with the org's WorkHub BulkSender credential — the SAME auth
- * model as sending (WorkHub binds the credential to a mailbox server-side). The
- * credential is stored per-organization, so each org reads its own mailbox.
- * Response parsing is tolerant of field-name variations until the live shape is
- * pinned.
+ * Auth: an `x-api-key` WorkHub API key (`whk_…`) with `email.read` (+ `email.update`
+ * for mark-read). This is DIFFERENT from sending: the inbox REST API's auth
+ * middleware accepts ONLY `x-api-key` or a user Bearer JWT — HTTP Basic (the
+ * BulkSender username/password used for SMTP send) is NOT a supported scheme and
+ * returns 401 `unauthenticated`. API-key callers are also required to target a
+ * `mailboxId` (there is no user identity to resolve a default mailbox from), which
+ * the poller resolves from the org's inbox email. The API key is stored per
+ * organization, so each org reads its own mailbox. Response parsing is tolerant of
+ * field-name variations until the live shape is pinned.
  */
 
 import { env } from '../../utils/env';
@@ -23,8 +27,36 @@ export type WorkHubInboxConfig = {
   mailboxId?: string | null;
 };
 
+/**
+ * A non-OK response from the inbox API, carrying enough to act on.
+ *
+ * `status` and `missing` let a caller tell apart the failures that are worth
+ * retrying (a flaky proxy) from the ones that will fail identically every time
+ * until a human changes something — a key without `email.update` being the one
+ * that matters here.
+ */
+export class WorkHubInboxError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    /** Permission scopes the API says the key lacks, when it says so. */
+    readonly missing: string[] | null = null,
+  ) {
+    super(message);
+    this.name = 'WorkHubInboxError';
+  }
+
+  /** No amount of retrying will help: the credential itself is short a scope. */
+  get isPermissionDenied(): boolean {
+    return this.status === 401 || this.status === 403;
+  }
+}
+
 export const isWorkHubInboxConfigured = (config: WorkHubInboxConfig): boolean =>
-  !!config.apiKey || (!!config.username && !!config.password);
+  // Only an API key can read the inbox. BulkSender username/password (HTTP Basic)
+  // is a send-only credential and is rejected by the inbox API's auth middleware,
+  // so it does NOT count as configured here.
+  !!config.apiKey;
 
 /**
  * Resolve the API base, tolerating a missing version segment: both
@@ -41,15 +73,20 @@ const resolveBase = (config: WorkHubInboxConfig): string => {
 };
 
 /**
- * Auth: prefer the API key (`x-api-key`, the inbox read API's scheme); fall back
- * to HTTP Basic with a BulkSender credential if that's all that's configured.
+ * The inbox read API authenticates via `x-api-key` only. There is deliberately no
+ * HTTP Basic fallback: the WorkHub auth middleware rejects Basic with a 401, so a
+ * "successful" Basic request never happens — failing here with an actionable
+ * message beats emitting a doomed request that surfaces as a cryptic 401/502.
  */
 const headers = (config: WorkHubInboxConfig): Record<string, string> => {
-  if (config.apiKey) {
-    return { 'x-api-key': config.apiKey, 'content-type': 'application/json' };
+  if (!config.apiKey) {
+    throw new Error(
+      'WorkHub inbox requires an API key (x-api-key) with email.read permission. ' +
+        'BulkSender username/password (HTTP Basic) is a send-only credential and is ' +
+        'rejected by the inbox API — set the "WorkHub API key" field in Org Settings.',
+    );
   }
-  const basic = Buffer.from(`${config.username ?? ''}:${config.password ?? ''}`).toString('base64');
-  return { authorization: `Basic ${basic}`, 'content-type': 'application/json' };
+  return { 'x-api-key': config.apiKey, 'content-type': 'application/json' };
 };
 
 const url = (config: WorkHubInboxConfig, path: string): string => {
@@ -95,7 +132,60 @@ export type WorkHubMessage = {
   subject: string;
   isRead?: boolean;
   hasAttachments?: boolean;
+  /**
+   * When the message actually landed in the mailbox, per the mail server.
+   *
+   * Null when the upstream payload carries no usable date. This is the instant
+   * every SLA clock should start from: the row's own `createdAt` is whenever the
+   * poller happened to insert it, which is the same thing only while polling is
+   * healthy. It is not the same thing after an outage — a gap in this deployment
+   * left June messages being ingested on 4 August, all within ten seconds.
+   */
+  receivedAt: Date | null;
   raw: Record<string, unknown>;
+};
+
+/** Field names seen across Graph, IMAP bridges and WorkHub's own shape. */
+const MESSAGE_DATE_KEYS = [
+  'receivedDateTime',
+  'receivedAt',
+  'receivedDate',
+  'dateReceived',
+  'sentDateTime',
+  'sentAt',
+  'date',
+  'createdDateTime',
+  'internalDate',
+];
+
+/**
+ * Best-effort arrival timestamp from whatever the upstream API called it.
+ *
+ * Returns null rather than a guess: a wrong start instant silently corrupts
+ * every turnaround figure downstream, so "unknown" has to stay distinguishable.
+ */
+export const readMessageReceivedAt = (raw: Record<string, unknown>): Date | null => {
+  const value = pick(raw, MESSAGE_DATE_KEYS);
+
+  if (value === undefined) {
+    return null;
+  }
+
+  // Epoch milliseconds (Gmail's `internalDate`) arrive as a number or a numeric
+  // string; anything else is treated as a parseable date string.
+  const asNumber = typeof value === 'number' ? value : /^\d{10,}$/.test(String(value)) ? Number(value) : NaN;
+  const parsed = Number.isFinite(asNumber) ? new Date(asNumber) : new Date(String(value));
+
+  if (Number.isNaN(parsed.getTime())) {
+    return null;
+  }
+
+  // A clock far in the future is a parse artefact, not a real arrival.
+  if (parsed.getTime() > Date.now() + 24 * 60 * 60 * 1000) {
+    return null;
+  }
+
+  return parsed;
 };
 
 export type WorkHubAttachmentMeta = {
@@ -109,14 +199,60 @@ const request = async (
   config: WorkHubInboxConfig,
   method: string,
   path: string,
+  payload?: unknown,
 ): Promise<unknown> => {
-  const res = await fetch(url(config, path), { method, headers: headers(config) });
+  const res = await fetch(url(config, path), {
+    method,
+    headers: headers(config),
+    body: payload === undefined ? undefined : JSON.stringify(payload),
+  });
   const text = await res.text();
-  const body = text ? JSON.parse(text) : null;
+
+  // The inbox API always answers JSON. Gateways/proxies and auth redirects can
+  // return an HTML or plain-text page instead (e.g. a "502 Bad Gateway" or a
+  // login page) — blindly JSON.parsing that yields a cryptic "Unexpected token
+  // '<'" error, so detect non-JSON bodies and surface something actionable.
+  const contentType = res.headers.get('content-type') ?? '';
+  const looksJson = contentType.includes('json') || /^\s*[[{]/.test(text);
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- JSON shape is validated by callers
+  let body: any = null;
+  if (text) {
+    if (!looksJson) {
+      const snippet = text.replace(/\s+/g, ' ').trim().slice(0, 200);
+      throw new Error(
+        `WorkHub inbox ${method} ${path} failed: HTTP ${res.status} returned a non-JSON ` +
+          `response (content-type "${contentType || 'unknown'}"). The WorkHub API may be ` +
+          `unreachable or the API base URL may be misconfigured. Response: ${snippet}`,
+      );
+    }
+    try {
+      body = JSON.parse(text);
+    } catch {
+      throw new Error(
+        `WorkHub inbox ${method} ${path} failed: could not parse JSON (HTTP ${res.status}): ` +
+          text.slice(0, 200),
+      );
+    }
+  }
+
   if (!res.ok) {
     const message =
       (body && typeof body === 'object' && (body.detail || body.error)) || `HTTP ${res.status}`;
-    throw new Error(`WorkHub inbox ${method} ${path} failed: ${message}`);
+
+    // The API names the permissions the key is short of. Passing that straight
+    // through turns an opaque "forbidden" into the exact thing to go and fix.
+    const missing =
+      body && typeof body === 'object' && Array.isArray(body.missing) ? body.missing : null;
+
+    const error = new WorkHubInboxError(
+      `WorkHub inbox ${method} ${path} failed: ${message}` +
+        (missing?.length ? ` — the API key is missing: ${missing.join(', ')}` : ''),
+      res.status,
+      missing,
+    );
+
+    throw error;
   }
   return body;
 };
@@ -143,6 +279,7 @@ export const workhubListInbox = async (
       subject: String(pick(o, ['subject', 'Subject']) ?? ''),
       isRead: Boolean(pick(o, ['isRead', 'read'])),
       hasAttachments: Boolean(pick(o, ['hasAttachments', 'hasAttachment'])),
+      receivedAt: readMessageReceivedAt(o),
       raw: o,
     };
   });
@@ -168,6 +305,34 @@ export const workhubListAttachments = async (
   });
 };
 
+/**
+ * Some mail backends (Exchange via WorkHub's Java service) return an attachment
+ * as a base64-encoded *Java-serialized* `byte[]` rather than the raw file bytes.
+ * The stored file then has a serialization header before the real content (e.g.
+ * `%PDF…`), which breaks OCR/preview. Detect the stream magic (0xACED0005) and
+ * return just the embedded byte[] payload; pass anything else through untouched.
+ */
+export const unwrapSerializedAttachment = (buf: Buffer): Buffer => {
+  if (buf.length < 6 || buf[0] !== 0xac || buf[1] !== 0xed || buf[2] !== 0x00 || buf[3] !== 0x05) {
+    return buf;
+  }
+  // A top-level serialized byte[] ends its class descriptor with TC_ENDBLOCKDATA
+  // (0x78) + TC_NULL (0x70), followed by a 4-byte big-endian length and the data.
+  let term = -1;
+  for (let i = 0; i + 1 < buf.length; i++) {
+    if (buf[i] === 0x78 && buf[i + 1] === 0x70) {
+      term = i;
+      break;
+    }
+  }
+  if (term >= 0 && term + 6 <= buf.length) {
+    const len = buf.readUInt32BE(term + 2);
+    const start = term + 6;
+    if (len > 0 && start + len <= buf.length) return buf.subarray(start, start + len);
+  }
+  return buf;
+};
+
 export const workhubFetchAttachment = async (
   config: WorkHubInboxConfig,
   emailId: string,
@@ -189,11 +354,28 @@ export const workhubFetchAttachment = async (
   return { contentBase64: content.replace(/^data:[^;]+;base64,/, '') };
 };
 
+/**
+ * Mark a message read (or unread) in the WorkHub mailbox.
+ *
+ * `isRead` is REQUIRED by the endpoint. This used to send no body at all, so
+ * every call — including the poller's, after a successful import — was rejected
+ * and swallowed by its `.catch`, leaving ingested mail sitting unread in the
+ * mailbox indefinitely.
+ *
+ * `mailboxId` is only needed when the API key spans several mailboxes; it is
+ * omitted for a single-mailbox credential rather than sent as null.
+ */
 export const workhubMarkRead = async (
   config: WorkHubInboxConfig,
   emailId: string,
+  options?: { isRead?: boolean; mailboxId?: string | null },
 ): Promise<void> => {
-  await request(config, 'POST', `/email/inbox/${encodeURIComponent(emailId)}/mark-read`);
+  const mailboxId = options?.mailboxId?.trim();
+
+  await request(config, 'POST', `/email/inbox/${encodeURIComponent(emailId)}/mark-read`, {
+    isRead: options?.isRead ?? true,
+    ...(mailboxId ? { mailboxId } : {}),
+  });
 };
 
 /** List the mailboxes the credential/key can access. */

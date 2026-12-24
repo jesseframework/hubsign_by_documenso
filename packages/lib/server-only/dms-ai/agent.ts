@@ -1,8 +1,39 @@
 import { prisma } from '@documenso/prisma';
 
 import { env } from '../../utils/env';
+import { AiBridgeError, callAiBridge } from '../ai/bridge';
+import { resolveAiApiKey } from '../ai/resolve-ai-key';
 
-const FREE_QUERIES_PER_MONTH = Number(env('NEXT_PRIVATE_DMS_AI_FREE_QUERIES_PER_MONTH') || '20');
+/**
+ * Per-account upgrade: emails or user ids in NEXT_PRIVATE_DMS_AI_UNLIMITED_USERS
+ * (comma-separated) get an unlimited cap. Lets specific accounts (e.g. a dev/admin
+ * account) be upgraded without lifting the limit for everyone.
+ */
+const isUpgradedAccount = (user?: { id?: number; email?: string | null }): boolean => {
+  if (!user) return false;
+  const list = (env('NEXT_PRIVATE_DMS_AI_UNLIMITED_USERS') ?? '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  if (!list.length) return false;
+  const email = user.email?.toLowerCase();
+  const id = user.id != null ? String(user.id) : undefined;
+  return Boolean((email && list.includes(email)) || (id && list.includes(id)));
+};
+
+/**
+ * Monthly DMS AI query cap for a user. Returns `null` for UNLIMITED — either the
+ * account is upgraded (allowlist) or the global env is "unlimited"/"0"/"-1".
+ * Unset env keeps the historical default of 20.
+ */
+export const getDmsAiQueryLimit = (user?: { id?: number; email?: string | null }): number | null => {
+  if (isUpgradedAccount(user)) return null;
+  const raw = (env('NEXT_PRIVATE_DMS_AI_FREE_QUERIES_PER_MONTH') ?? '').trim();
+  if (raw === '') return 20;
+  if (/^(unlimited|0|-1)$/i.test(raw)) return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : 20;
+};
 
 export type AiChatOptions = {
   userId: number;
@@ -16,7 +47,7 @@ export type AiChatResult = {
   messageId: string;
   content: string; // Rich HTML response
   tokensUsed: { prompt: number; completion: number };
-  usage: { queriesThisMonth: number; limit: number; remaining: number };
+  usage: { queriesThisMonth: number; limit: number | null; remaining: number | null };
 };
 
 /**
@@ -109,20 +140,22 @@ async function checkUsage(userId: number, organizationId?: number | null) {
     update: {},
   });
 
-  // TODO: Check if user has paid tier (seat plan) for higher limits
-  const limit = FREE_QUERIES_PER_MONTH;
-  const remaining = Math.max(limit - usage.totalQueries, 0);
+  const account = await prisma.user.findUnique({ where: { id: userId }, select: { email: true } });
+  const limit = getDmsAiQueryLimit({ id: userId, email: account?.email });
+  const remaining = limit === null ? null : Math.max(limit - usage.totalQueries, 0);
 
-  return { usage, limit, remaining, allowed: remaining > 0 };
+  return { usage, limit, remaining, allowed: limit === null || (remaining ?? 0) > 0 };
 }
 
 /**
  * Main AI chat function.
  */
 export async function dmsAiChat({ userId, organizationId, message, conversationId }: AiChatOptions): Promise<AiChatResult> {
-  const apiKey = env('NEXT_PRIVATE_OPENAI_API_KEY');
+  const apiKey = await resolveAiApiKey(organizationId ?? null);
   if (!apiKey) {
-    throw new Error('OpenAI API key not configured. Set NEXT_PRIVATE_OPENAI_API_KEY.');
+    throw new Error(
+      'AI is not set up yet — an organization admin needs to add an AI key on the AI Credits screen.',
+    );
   }
 
   // Check usage limits
@@ -189,35 +222,32 @@ Respond to the user's question based on this data. If they ask for something not
     { role: 'user' as const, content: message },
   ];
 
-  // Call OpenAI
-  const response = await fetch('https://api.openai.com/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model: 'gpt-4o-mini',
+  // One turn through the WorkHub AI bridge — no tools, and pinned to the
+  // cheaper model, which is the deliberate cost split against Aubrey.
+  let result;
+  try {
+    result = await callAiBridge({
+      apiKey,
       messages,
-      max_tokens: 4000,
+      model: 'gpt-4o-mini',
+      maxTokens: 4000,
       temperature: 0.3,
-    }),
-  });
-
-  if (!response.ok) {
-    const error = await response.json().catch(() => ({}));
-    throw new Error((error as { error?: { message?: string } }).error?.message || 'OpenAI API error');
+    });
+  } catch (err) {
+    // The provider's own wording never reaches the user. This path used to
+    // rethrow `error.error.message` verbatim, which is how a user holding 500
+    // HubSign credits got told they had none and was pointed at a third-party
+    // billing page. The bridge maps the code; the upstream text stays in its log.
+    if (err instanceof AiBridgeError) {
+      throw new Error(err.userMessage);
+    }
+    throw err;
   }
 
-  const result = await response.json() as {
-    choices: Array<{ message: { content: string } }>;
-    usage: { prompt_tokens: number; completion_tokens: number };
-  };
-
-  const aiContent = result.choices[0]?.message?.content || 'No response generated.';
+  const aiContent = result.content || 'No response generated.';
   const tokensUsed = {
-    prompt: result.usage?.prompt_tokens || 0,
-    completion: result.usage?.completion_tokens || 0,
+    prompt: result.usage.input,
+    completion: result.usage.output,
   };
 
   // Save user message
@@ -259,7 +289,7 @@ Respond to the user's question based on this data. If they ask for something not
     usage: {
       queriesThisMonth: usageCheck.usage.totalQueries + 1,
       limit: usageCheck.limit,
-      remaining: usageCheck.remaining - 1,
+      remaining: usageCheck.remaining === null ? null : usageCheck.remaining - 1,
     },
   };
 }

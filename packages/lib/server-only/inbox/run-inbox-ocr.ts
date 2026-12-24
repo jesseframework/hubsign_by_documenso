@@ -11,16 +11,38 @@ import { Prisma } from '@prisma/client';
 
 import { prisma } from '@documenso/prisma';
 
+import { buildOcrCanonicalFields } from '../../universal/ocr-fields';
 import { getFileServerSide } from '../../universal/upload/get-file.server';
 import { bmsMlUploadDocument, isBmsMlConfigured } from '../bms-ml/client';
 import { triggerWorkflows } from '../workflow/trigger-workflows';
+import { flagDuplicateInboxItem } from './flag-duplicate';
+import { publishInboxEvent } from './inbox-events';
+import { resolveOcrTemplate } from './resolve-ocr-template';
 
 const fireOcrCompleted = async (inboxItemId: string): Promise<void> => {
   const item = await prisma.signatureInboxItem.findUnique({
     where: { id: inboxItemId },
-    include: { document: { select: { id: true, title: true, status: true, userId: true } } },
+    include: {
+      document: {
+        select: {
+          id: true,
+          title: true,
+          status: true,
+          userId: true,
+        },
+      },
+    },
   });
   if (!item) return;
+
+  // Push the finished OCR result to any open inbox views in realtime.
+  publishInboxEvent(item.organizationId, { type: 'ocr', inboxItemId: item.id, status: item.status });
+
+  // Duplicate check runs here because this is the first moment the vendor and
+  // invoice number are known. It stores its verdict on the item (so the queue can
+  // show it) and fires its own event, so a workflow can notify the vendor and the
+  // AP team without every OCR completion having to branch.
+  await flagDuplicateInboxItem(item.id);
 
   await triggerWorkflows({
     event: 'INBOX_OCR_COMPLETED',
@@ -33,6 +55,10 @@ const fireOcrCompleted = async (inboxItemId: string): Promise<void> => {
       ocrConfidence: item.ocrConfidence,
       needsReview: item.needsReview,
       extractedData: item.extractedData,
+      // Template-independent aliases ({{payload.vendorName}}, …). Workflows key
+      // off these so a document routed to a different OCR template — which
+      // names its fields differently — doesn't silently stop matching.
+      ...buildOcrCanonicalFields(item.extractedData),
       sender: item.senderEmail,
       document: {
         id: item.document.id,
@@ -44,7 +70,14 @@ const fireOcrCompleted = async (inboxItemId: string): Promise<void> => {
   }).catch((err) => console.error('[inbox-ocr] workflow dispatch failed:', err));
 };
 
-export const runInboxOcr = async ({ inboxItemId }: { inboxItemId: string }): Promise<void> => {
+export const runInboxOcr = async ({
+  inboxItemId,
+  templateId: overrideTemplateId,
+}: {
+  inboxItemId: string;
+  /** Explicit template chosen by a user re-running OCR; beats vendor routing. */
+  templateId?: number;
+}): Promise<void> => {
   const item = await prisma.signatureInboxItem.findUnique({
     where: { id: inboxItemId },
     include: { document: { include: { documentData: true } } },
@@ -83,9 +116,23 @@ export const runInboxOcr = async ({ inboxItemId }: { inboxItemId: string }): Pro
     const bytes = await getFileServerSide({ type: data.type, data: data.data });
     const buffer = Buffer.from(bytes);
 
-    const result = await bmsMlUploadDocument(buffer, item.document.title || 'document.pdf', {
+    // ML keys off the filename extension; the document title may have none
+    // (it's the email subject), so guarantee a .pdf name.
+    const baseName = item.document.title?.trim() || 'document';
+    const fileName = /\.pdf$/i.test(baseName) ? baseName : `${baseName}.pdf`;
+
+    // Route to a vendor's extraction template via the sender address. Without
+    // one the service extracts generically and confidence sits far lower.
+    const template = await resolveOcrTemplate({
+      organizationId: item.organizationId,
+      senderEmail: item.senderEmail,
+      overrideTemplateId,
+      orgDefaultTemplateId: org?.ocrDefaultTemplateId,
+    });
+
+    const result = await bmsMlUploadDocument(buffer, fileName, {
       orgConfig,
-      templateId: org?.ocrDefaultTemplateId ?? undefined,
+      templateId: template.templateId ?? undefined,
     });
 
     const extracted: Record<string, unknown> = {};
@@ -109,6 +156,20 @@ export const runInboxOcr = async ({ inboxItemId }: { inboxItemId: string }): Pro
           completeness: result.processing_details?.completeness ?? null,
           fieldExtractions: result.invoice.field_extractions ?? [],
           bmsMlInvoiceId: result.invoice.id,
+          // Which template was applied and why — drives the "Extracted using…"
+          // line on the item and makes a bad routing decision diagnosable.
+          template: {
+            id: template.templateId,
+            // Prefer the name the service echoes back; it confirms the
+            // template actually matched rather than just being requested.
+            name:
+              (result.invoice as { template_name?: unknown }).template_name ??
+              template.templateName ??
+              null,
+            source: template.source,
+            vendor: template.vendorLabel ?? null,
+            matched: (result.invoice as { template_matched?: unknown }).template_matched ?? null,
+          },
         } as Prisma.InputJsonValue,
         error: null,
       },

@@ -47,6 +47,11 @@ export const WORKFLOW_EVENTS = [
   // Signature inbox (email-to-sign)
   { key: 'INBOX_EMAIL_RECEIVED', label: 'Inbox email received', group: 'Inbox' },
   { key: 'INBOX_OCR_COMPLETED', label: 'Inbox OCR completed', group: 'Inbox' },
+  {
+    key: 'INBOX_DUPLICATE_DETECTED',
+    label: 'Inbox duplicate invoice detected',
+    group: 'Inbox',
+  },
 ] as const;
 
 export type WorkflowEventKey = (typeof WORKFLOW_EVENTS)[number]['key'];
@@ -99,8 +104,18 @@ export const ZWorkflowActionSchema = z.discriminatedUnion('action', [
     action: z.literal('SEND_EMAIL'),
     /** Recipient address(es). Supports {{templating}} and comma-separated lists. */
     to: z.union([z.string().min(1), z.array(z.string().min(1))]),
+    /**
+     * Key of a saved EmailTemplate to use for the body (see Organization →
+     * Email Templates). When set, the template supplies subject/html/text and
+     * the fields below become optional per-step overrides — set `subject` here
+     * to reuse one body under a different heading, for example.
+     *
+     * Preferred over pasting HTML inline: the markup lives in a real editor
+     * with a preview, and one wording change updates every workflow using it.
+     */
+    templateKey: z.string().min(1).optional(),
     subject: z.string().default(''),
-    /** HTML body. Supports {{templating}}. */
+    /** HTML body. Supports {{templating}}. Ignored if `templateKey` resolves. */
     html: z.string().default(''),
     /** Optional plaintext body; falls back to a stripped version of `html`. */
     text: z.string().optional(),
@@ -123,11 +138,112 @@ export const ZWorkflowActionSchema = z.discriminatedUnion('action', [
     title: z.string().default(''),
     message: z.string().default(''),
   }),
+  z.object({
+    action: z.literal('LOOKUP_METADATA'),
+    /** Lookup grouping, e.g. "vendor" or "signee". */
+    category: z.string().min(1),
+    /**
+     * NAME-match mode: look up by name. Supports {{templating}}, e.g.
+     * "{{payload.vendorName}}". Omit to use keyword mode.
+     *
+     * Tried exactly first, then fuzzily — the name on an invoice rarely matches
+     * the directory character for character ("Company Ltd." vs "Company
+     * Limited"). The result carries `matchScore` and `matchMethod` so a later
+     * step can treat a fuzzy hit differently from an exact one.
+     */
+    key: z.string().min(1).optional(),
+    /**
+     * Minimum fuzzy confidence, as a percentage. Below this, the lookup reports
+     * not-found rather than guessing. Exact and legal-form matches always pass.
+     */
+    minScore: z.number().int().min(50).max(100).default(85).optional(),
+    /**
+     * KEYWORD mode (when `key` is omitted): scan this text for each record's
+     * keywords and return the first match. Supports {{templating}}. Defaults to
+     * all of the event's OCR fields when left blank.
+     *
+     * Keywords match on whole words, so "it" no longer hits "unit".
+     */
+    keywordText: z.string().optional(),
+    /**
+     * KEYWORD mode: also scan the document's full OCR text, not just the
+     * extracted fields.
+     *
+     * Off by default because it changes which records match: the extracted
+     * fields are ~15 short values, while the body is the whole page. Turn it on
+     * for keywords the OCR template has no field for — a project code, a site
+     * name, "net 30" — which are otherwise unfindable.
+     *
+     * Only has an effect on inbox events (the payload must carry an
+     * `inboxItemId`) and when `keywordText` is left blank.
+     */
+    searchDocumentText: z.boolean().default(false).optional(),
+    /** Run variable to store the match in (use as {{vars.<saveAs>.email}}). */
+    saveAs: z.string().min(1).default('lookup'),
+  }),
+  z.object({
+    action: z.literal('SEND_FOR_SIGNATURE'),
+    /**
+     * Document to send. Defaults to the event's document (for INBOX_* events,
+     * the inbox payload's `document.id`). Supports {{templating}}.
+     */
+    documentId: z.union([z.string().min(1), z.number()]).optional(),
+    /**
+     * A path to a signer LIST on the run context, e.g.
+     * `"{{vars.vendor.signers}}"` for the chain on a matched metadata record.
+     *
+     * Needed because `recipients` below is a fixed array written into the
+     * workflow JSON, and `{{ }}` substitutes strings — it cannot expand to "one
+     * entry per signer this vendor happens to have". Entries are used in order.
+     *
+     * When both are given, `recipients` is appended after the resolved list.
+     */
+    recipientsFrom: z.string().min(1).optional(),
+    /**
+     * SEQUENTIAL asks each recipient only once the one before has signed;
+     * PARALLEL asks everyone at once. Omit to take the value from the resolved
+     * list's record, falling back to the document's existing setting.
+     */
+    signingOrder: z.enum(['SEQUENTIAL', 'PARALLEL']).optional(),
+    /** Signers to add before sending. All three fields support {{templating}}. */
+    recipients: z
+      .array(
+        z.object({
+          email: z.string().min(1),
+          name: z.string().optional(),
+          /**
+           * SIGNER | APPROVER | CC | VIEWER, or a {{template}} resolving to one
+           * — e.g. `{{vars.vendor.signerRole}}` to take the role from the
+           * matched metadata record.
+           *
+           * Typed as a string rather than an enum precisely so a placeholder
+           * can be stored here; the rendered value is validated against
+           * `RECIPIENT_ROLES` at run time and falls back to SIGNER.
+           */
+          role: z.string().default('SIGNER'),
+        }),
+      )
+      /**
+       * Optional now that a list can come from `recipientsFrom`.
+       *
+       * The "at least one source" check lives in the handler rather than in a
+       * `.refine()` here: a refinement makes this a ZodEffects, and
+       * `z.discriminatedUnion` only accepts plain objects — adding one silently
+       * collapsed every other action's type to `never`.
+       */
+      .default([]),
+  }),
 ]);
 
 export type TWorkflowAction = z.infer<typeof ZWorkflowActionSchema>;
 
-export const WORKFLOW_ACTION_TYPES = ['SEND_EMAIL', 'HTTP_REQUEST', 'NOTIFY'] as const;
+export const WORKFLOW_ACTION_TYPES = [
+  'SEND_EMAIL',
+  'HTTP_REQUEST',
+  'NOTIFY',
+  'SEND_FOR_SIGNATURE',
+  'LOOKUP_METADATA',
+] as const;
 
 // ─── Steps ───────────────────────────────────────────────────────────────────
 

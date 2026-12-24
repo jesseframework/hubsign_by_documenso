@@ -2,10 +2,17 @@ import { DocumentSource, SubscriptionStatus } from '@prisma/client';
 import { DateTime } from 'luxon';
 
 import { IS_BILLING_ENABLED } from '@documenso/lib/constants/app';
+import { ORG_DOC_BLOCK_SIZE, ORG_SEAT_TIERS } from '@documenso/lib/constants/org-tiers';
 import { prisma } from '@documenso/prisma';
 
 import { getDocumentRelatedPrices } from '../stripe/get-document-related-prices.ts';
-import { FREE_PLAN_LIMITS, SELFHOSTED_PLAN_LIMITS, TEAM_PLAN_LIMITS } from './constants';
+import {
+  FREE_PLAN_LIMITS,
+  INDIVIDUAL_LICENSE_LIMITS,
+  LICENSE_GRACE_DAYS,
+  SELFHOSTED_PLAN_LIMITS,
+  TEAM_PLAN_LIMITS,
+} from './constants';
 import { ERROR_CODES } from './errors';
 import type { TLimitsResponseSchema, TLimitsSchema } from './schema';
 import { ZLimitsSchema } from './schema';
@@ -26,6 +33,30 @@ const getOrgSeatLimits = async (email: string): Promise<TLimitsResponseSchema | 
 
   const membership = user.organizationMemberships[0];
 
+  // License-key grants expire. If this org's plan is a license grant past its
+  // grace window, fail closed to Free — ignoring any seatTier the grant set.
+  // Normal Stripe plans (source='stripe') carry no expiresAt here.
+  const licensePlan = await prisma.orgSeatPlan.findFirst({
+    where: { organizationId: membership.organizationId, source: 'license_key' },
+  });
+  if (licensePlan?.expiresAt) {
+    const graceMs = LICENSE_GRACE_DAYS * 24 * 60 * 60 * 1000;
+    if (Date.now() > licensePlan.expiresAt.getTime() + graceMs) {
+      // Fail closed to Free — UNLESS a paid (Stripe) plan has since backed the
+      // seat (an org may buy a plan after a trial lapses). Only queried on the
+      // rare expired-license path, so no cost for normal members.
+      const paidPlan = await prisma.orgSeatPlan.findFirst({
+        where: { organizationId: membership.organizationId, source: 'stripe' },
+      });
+      if (!paidPlan) {
+        return {
+          quota: { ...FREE_PLAN_LIMITS, dmsEnabled: false },
+          remaining: { ...FREE_PLAN_LIMITS, dmsEnabled: false },
+        };
+      }
+    }
+  }
+
   // If no seat assigned, user is in org but has no plan → treat as free
   if (!membership.seatTier) {
     return {
@@ -34,18 +65,36 @@ const getOrgSeatLimits = async (email: string): Promise<TLimitsResponseSchema | 
     };
   }
 
-  // Map seat tier to limits
-  const tierLimits: Record<string, TLimitsSchema> = {
-    STARTER: { documents: 20, recipients: 50, directTemplates: 5, dmsEnabled: false },
-    PRO: { documents: 100, recipients: 500, directTemplates: 20, dmsEnabled: false },
-    ENTERPRISE: { documents: Infinity, recipients: Infinity, directTemplates: Infinity, dmsEnabled: true },
-  };
+  // Map seat tier to limits, resolving the canonical table's `null` ("unlimited")
+  // to `Infinity` for in-memory quota arithmetic.
+  const tierConfig = ORG_SEAT_TIERS[membership.seatTier];
 
-  const seatLimits = tierLimits[membership.seatTier] || FREE_PLAN_LIMITS;
+  const seatLimits: TLimitsSchema = tierConfig
+    ? {
+        documents: tierConfig.documents ?? Infinity,
+        recipients: tierConfig.recipients ?? Infinity,
+        directTemplates: tierConfig.directTemplates ?? Infinity,
+        dmsEnabled: tierConfig.dmsEnabled,
+      }
+    : structuredClone(FREE_PLAN_LIMITS);
 
   // DMS addon overrides dmsEnabled
   if (membership.dmsAddon) {
     seatLimits.dmsEnabled = true;
+  }
+
+  // Purchased document volume blocks (Business-only) stack on top of the
+  // tier's base quota — already `Infinity` for unlimited tiers, so this is a
+  // no-op there.
+  if (tierConfig && Number.isFinite(seatLimits.documents)) {
+    const seatPlan = await prisma.orgSeatPlan.findFirst({
+      where: { organizationId: membership.organizationId, tier: membership.seatTier },
+      select: { docBlockQuantity: true },
+    });
+
+    if (seatPlan?.docBlockQuantity) {
+      seatLimits.documents += seatPlan.docBlockQuantity * ORG_DOC_BLOCK_SIZE;
+    }
   }
 
   // Count usage this month
@@ -133,6 +182,31 @@ const handleUserLimits = async ({ email }: HandleUserLimitsOptions) => {
     const documentPlanPrices = await getDocumentRelatedPrices();
 
     for (const subscription of activeSubscriptions) {
+      // License-key subscription — no Stripe price. Derive the quota from the
+      // grant's tier/add-ons and honour the grace-then-close expiry.
+      if (subscription.source === 'license_key') {
+        const graceMs = LICENSE_GRACE_DAYS * 24 * 60 * 60 * 1000;
+        if (subscription.periodEnd && Date.now() > subscription.periodEnd.getTime() + graceMs) {
+          continue; // expired past grace → contributes nothing (fail closed to Free)
+        }
+        const licenseQuota = structuredClone(INDIVIDUAL_LICENSE_LIMITS);
+        if (subscription.licenseAddons.includes('dms')) {
+          licenseQuota.dmsEnabled = true;
+          quota.dmsEnabled = true;
+          remaining.dmsEnabled = true;
+        }
+        if (licenseQuota.documents > quota.documents && licenseQuota.recipients > quota.recipients) {
+          const dmsWasEnabled = quota.dmsEnabled;
+          quota = licenseQuota;
+          remaining = structuredClone(quota);
+          if (dmsWasEnabled) {
+            quota.dmsEnabled = true;
+            remaining.dmsEnabled = true;
+          }
+        }
+        continue;
+      }
+
       const price = documentPlanPrices.find((price) => price.id === subscription.priceId);
 
       if (!price || typeof price.product === 'string' || price.product.deleted) {

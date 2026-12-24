@@ -4,11 +4,10 @@ import { msg } from '@lingui/core/macro';
 import { useLingui } from '@lingui/react';
 import { Trans } from '@lingui/react/macro';
 import { type Document, DocumentStatus, FieldType, RecipientRole } from '@prisma/client';
-import { CheckCircle2, Clock8, FileSearch } from 'lucide-react';
+import { AlertTriangleIcon, ArrowLeft, BanIcon, CheckIcon, Clock8, FileSearch } from 'lucide-react';
 import { Link, useRevalidator } from 'react-router';
 import { match } from 'ts-pattern';
 
-import signingCelebration from '@documenso/assets/images/signing-celebration.png';
 import { getOptionalSession } from '@documenso/auth/server/lib/utils/get-session';
 import { useOptionalSession } from '@documenso/lib/client-only/providers/session';
 import { getDocumentAndSenderByToken } from '@documenso/lib/server-only/document/get-document-by-token';
@@ -21,13 +20,15 @@ import { isDocumentCompleted } from '@documenso/lib/utils/document';
 import { env } from '@documenso/lib/utils/env';
 import DocumentDialog from '@documenso/ui/components/document/document-dialog';
 import { DocumentDownloadButton } from '@documenso/ui/components/document/document-download-button';
-import { SigningCard3D } from '@documenso/ui/components/signing-card';
-import { cn } from '@documenso/ui/lib/utils';
-import { Badge } from '@documenso/ui/primitives/badge';
 import { Button } from '@documenso/ui/primitives/button';
 
 import { ClaimAccount } from '~/components/general/claim-account';
 import { DocumentSigningAuthPageView } from '~/components/general/document-signing/document-signing-auth-page';
+import {
+  DocumentTitleRow,
+  OutcomeCard,
+  SignaturePanel,
+} from '~/components/general/document-signing/signing-outcome-card';
 
 import type { Route } from './+types/complete';
 
@@ -84,9 +85,26 @@ export async function loader({ params, request }: Route.LoaderArgs) {
 
   const canSignUp = !isExistingUser && env('NEXT_PUBLIC_DISABLE_SIGNUP') !== 'true';
 
+  /*
+    Set by the signing form when a notification email could not be handed to the
+    mail provider. It says nothing about the signature, which is already
+    recorded — see `completeDocumentWithToken`, which no longer lets a mail
+    fault fail a signing.
+
+    Read from the URL rather than from navigation state so that it survives a
+    reload, and treated as a display hint only: a signer who edits it into their
+    own address bar gets a warning they can safely ignore.
+  */
+  const emailUndelivered = new URL(request.url).searchParams.get('email') === 'undelivered';
+
   return {
     isDocumentAccessValid: true,
     canSignUp,
+    emailUndelivered,
+    // Distinguishes "no sign-up panel because they already have an account"
+    // from "no sign-up panel because sign-up is switched off" — the page offers
+    // a different next step for each.
+    isExistingUser,
     recipientName,
     recipientEmail: recipient.email,
     signatures,
@@ -104,108 +122,103 @@ export default function CompletedSigningPage({ loaderData }: Route.ComponentProp
   const {
     isDocumentAccessValid,
     canSignUp,
+    isExistingUser,
     recipientName,
     signatures,
     document,
     recipient,
     recipientEmail,
+    emailUndelivered,
   } = loaderData;
 
   if (!isDocumentAccessValid) {
     return <DocumentSigningAuthPageView email={recipientEmail} />;
   }
 
+  /**
+   * One description of the outcome, rather than the same `match` written twice.
+   *
+   * The icon, the chip and the explanation all answer the same question, and
+   * when they were three separate branches it was possible to change the wording
+   * in one and leave the others saying something different.
+   */
+  const outcome = match({ status: document.status, deletedAt: document.deletedAt })
+    .with({ status: DocumentStatus.COMPLETED }, () => ({
+      icon: CheckIcon,
+      tone: 'bg-status-complete-bg text-status-complete-text',
+      label: <Trans>Everyone has signed</Trans>,
+      detail: <Trans>A copy of the signed document is on its way to your inbox.</Trans>,
+    }))
+    .with({ deletedAt: null }, () => ({
+      icon: Clock8,
+      tone: 'bg-status-pending-bg text-status-pending-text',
+      label: <Trans>Waiting for others to sign</Trans>,
+      detail: (
+        <Trans>
+          You are done. We will email you a copy of the signed document once everyone else has
+          signed.
+        </Trans>
+      ),
+    }))
+    .otherwise(() => ({
+      icon: BanIcon,
+      tone: 'bg-destructive/10 text-destructive',
+      label: <Trans>No longer available to sign</Trans>,
+      detail: (
+        <Trans>The owner cancelled this document, so it is no longer available to others.</Trans>
+      ),
+    }));
+
   return (
-    <div
-      className={cn(
-        '-mx-4 flex flex-col items-center overflow-hidden px-4 pt-24 md:-mx-8 md:px-8 lg:pt-36 xl:pt-44',
-        { 'pt-0 lg:pt-0 xl:pt-0': canSignUp },
-      )}
-    >
-      <div
-        className={cn('relative mt-6 flex w-full flex-col items-center justify-center', {
-          'mt-0 flex-col divide-y overflow-hidden pt-6 md:pt-16 lg:flex-row lg:divide-x lg:divide-y-0 lg:pt-20 xl:pt-24':
-            canSignUp,
-        })}
-      >
-        <div
-          className={cn('flex flex-col items-center', {
-            'mb-8 p-4 md:mb-0 md:p-12': canSignUp,
-          })}
+    <div className="flex w-full flex-col items-center px-4 py-10 sm:py-14">
+      {/*
+        One centred column, stacked — not two side by side.
+
+        Side by side only balances when the second panel is the tall sign-up
+        form. For a signer who already has an account it is a three-line card,
+        which left a card-sized hole beside a much taller one. Stacking is right
+        in every case and needs no breakpoint to hold it together.
+      */}
+      <div className="flex w-full max-w-md flex-col items-center gap-4">
+        {/*
+          The confirmation itself, as one card.
+
+          Previously this was a loose stack — floating badge, 3D card, oversized
+          heading, status line, paragraph — centred on an empty page with up to
+          11rem of top padding. Grouping it states what the page is actually
+          saying: this document, this signature, this outcome, and the one action
+          that follows from it.
+        */}
+        <OutcomeCard
+          icon={outcome.icon}
+          tone={outcome.tone}
+          chip={outcome.label}
+          detail={outcome.detail}
+          title={
+            <>
+              {recipient.role === RecipientRole.SIGNER && <Trans>Document signed</Trans>}
+              {recipient.role === RecipientRole.VIEWER && <Trans>Document viewed</Trans>}
+              {recipient.role === RecipientRole.APPROVER && <Trans>Document approved</Trans>}
+            </>
+          }
         >
-          <Badge variant="neutral" size="default" className="mb-6 rounded-xl border bg-transparent">
-            <span className="block max-w-[10rem] truncate font-medium hover:underline md:max-w-[20rem]">
-              {document.title}
-            </span>
-          </Badge>
+          <DocumentTitleRow title={document.title} />
 
-          {/* Card with recipient */}
-          <SigningCard3D
-            name={recipientName}
-            signature={signatures.at(0) as any}
-            signingCelebrationImage={signingCelebration}
-          />
+          <div className="mt-3">
+            <SignaturePanel name={recipientName} signature={signatures.at(0)} />
+          </div>
 
-          <h2 className="mt-6 max-w-[35ch] text-center text-2xl font-semibold leading-normal md:text-3xl lg:text-4xl">
-            {recipient.role === RecipientRole.SIGNER && <Trans>Document Signed</Trans>}
-            {recipient.role === RecipientRole.VIEWER && <Trans>Document Viewed</Trans>}
-            {recipient.role === RecipientRole.APPROVER && <Trans>Document Approved</Trans>}
-          </h2>
-
-          {match({ status: document.status, deletedAt: document.deletedAt })
-            .with({ status: DocumentStatus.COMPLETED }, () => (
-              <div className="text-primary mt-4 flex items-center text-center">
-                <CheckCircle2 className="mr-2 h-5 w-5" />
-                <span className="text-sm">
-                  <Trans>Everyone has signed</Trans>
-                </span>
-              </div>
-            ))
-            .with({ deletedAt: null }, () => (
-              <div className="mt-4 flex items-center text-center text-blue-600">
-                <Clock8 className="mr-2 h-5 w-5" />
-                <span className="text-sm">
-                  <Trans>Waiting for others to sign</Trans>
-                </span>
-              </div>
-            ))
-            .otherwise(() => (
-              <div className="flex items-center text-center text-red-600">
-                <Clock8 className="mr-2 h-5 w-5" />
-                <span className="text-sm">
-                  <Trans>Document no longer available to sign</Trans>
-                </span>
-              </div>
-            ))}
-
-          {match({ status: document.status, deletedAt: document.deletedAt })
-            .with({ status: DocumentStatus.COMPLETED }, () => (
-              <p className="text-muted-foreground/60 mt-2.5 max-w-[60ch] text-center text-sm font-medium md:text-base">
-                <Trans>
-                  Everyone has signed! You will receive an Email copy of the signed document.
-                </Trans>
-              </p>
-            ))
-            .with({ deletedAt: null }, () => (
-              <p className="text-muted-foreground/60 mt-2.5 max-w-[60ch] text-center text-sm font-medium md:text-base">
-                <Trans>
-                  You will receive an Email copy of the signed document once everyone has signed.
-                </Trans>
-              </p>
-            ))
-            .otherwise(() => (
-              <p className="text-muted-foreground/60 mt-2.5 max-w-[60ch] text-center text-sm font-medium md:text-base">
-                <Trans>
-                  This document has been cancelled by the owner and is no longer available for
-                  others to sign.
-                </Trans>
-              </p>
-            ))}
-
-          <div className="mt-8 flex w-full max-w-sm items-center justify-center gap-4">
+          <div className="mt-6">
             {isDocumentCompleted(document.status) ? (
               <DocumentDownloadButton
-                className="flex-1"
+                // `w-full` alone only widens the wrapper: the split variant is an
+                // inline-flex of button + dropdown, so the button keeps its own
+                // width and sits left of a full-width box. The child rule makes it
+                // take the space, leaving the chevron at the right edge.
+                className="w-full [&>button:first-child]:flex-1"
+                // Downloading the signed copy is why most people are on this
+                // page; an outline button on a white card does not say so.
+                variant="default"
                 fileName={document.title}
                 documentData={document.documentData}
                 certificatePageCount={document.certificatePageCount}
@@ -216,29 +229,93 @@ export default function CompletedSigningPage({ loaderData }: Route.ComponentProp
                 documentData={document.documentData}
                 trigger={
                   <Button
-                    className="text-[11px]"
-                    title={_(msg`Signatures will appear once the document has been completed`)}
+                    className="w-full"
                     variant="outline"
+                    title={_(msg`Signatures will appear once the document has been completed`)}
                   >
-                    <FileSearch className="mr-2 h-5 w-5" strokeWidth={1.7} />
-                    <Trans>View Original Document</Trans>
+                    <FileSearch className="mr-2 h-4 w-4" strokeWidth={1.7} />
+                    <Trans>View original document</Trans>
                   </Button>
                 }
               />
             )}
           </div>
-        </div>
+        </OutcomeCard>
 
-        <div className="flex flex-col items-center">
+        {/*
+          Signed, but the notification did not go out.
+
+          This is deliberately a warning attached to a confirmation rather than
+          an error in place of one. It used to be the opposite: a mail-provider
+          fault rejected the whole signing request, so the signer was shown
+          "the document was not completed" about a document that was signed, and
+          pressing Sign again answered "you have already signed" — leaving them
+          with two contradictory statements and no idea which was true.
+
+          The tone is therefore reassurance first, problem second. The signature
+          is the thing they care about, and it is fine.
+        */}
+        {emailUndelivered && (
+          <div
+            role="status"
+            className="border-status-pending-text/25 bg-status-pending-bg w-full rounded-[var(--r-lg)] border p-4"
+          >
+            <div className="flex gap-2.5">
+              <AlertTriangleIcon
+                className="text-status-pending-text mt-0.5 h-4 w-4 flex-shrink-0"
+                strokeWidth={1.7}
+              />
+              <div>
+                <p className="text-foreground text-[13px] font-medium">
+                  <Trans>Your signature is saved — but our email did not go out</Trans>
+                </p>
+                <p className="text-muted-foreground mt-1 text-[13px] leading-relaxed">
+                  <Trans>
+                    The document is signed and nothing needs to be signed again. Our mail provider
+                    would not accept the confirmation email, so it may not arrive. If you need a
+                    copy for your records, download it above or contact the sender.
+                  </Trans>
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="flex w-full flex-col items-center">
+          {/*
+            A signer who already has an account gets no sign-up panel
+            (`canSignUp` is false for them), so without this there is nothing
+            here at all and no way onward.
+
+            The other case this used to cover — no account, sign-up switched off
+            — had only a line saying a copy would be emailed. The outcome card
+            now says that itself, so repeating it two inches lower added nothing.
+          */}
+          {!canSignUp && !user && isExistingUser && (
+            <div className="border-border bg-card w-full rounded-[var(--r-lg)] border p-6 text-center">
+              <p className="text-muted-foreground text-[13px] leading-relaxed">
+                <Trans>
+                  You already have a HubSign account. Sign in to keep this document and your
+                  signature with the rest of your records.
+                </Trans>
+              </p>
+              <Button asChild variant="outline" className="mt-4 w-full">
+                <Link to={`/signin?email=${encodeURIComponent(recipient.email)}`}>
+                  <Trans>Sign in to save your signature</Trans>
+                </Link>
+              </Button>
+            </div>
+          )}
+
           {canSignUp && (
-            <div className="flex max-w-xl flex-col items-center justify-center p-4 md:p-12">
-              <h2 className="mt-8 text-center text-xl font-semibold md:mt-0">
+            <div className="border-border bg-card w-full rounded-[var(--r-lg)] border p-6 sm:p-8">
+              <h2 className="text-center text-lg font-semibold tracking-tight">
                 <Trans>Need to sign documents?</Trans>
               </h2>
 
-              <p className="text-muted-foreground/60 mt-4 max-w-[55ch] text-center leading-normal">
+              <p className="text-muted-foreground mt-2 text-center text-[13px] leading-relaxed">
                 <Trans>
-                  Create your account and start using state-of-the-art document signing.
+                  Create a free HubSign account and keep your signed documents together.
                 </Trans>
               </p>
 
@@ -247,9 +324,12 @@ export default function CompletedSigningPage({ loaderData }: Route.ComponentProp
           )}
 
           {user && (
-            <Link to="/documents" className="text-primary hover:text-primary/80 mt-2">
-              <Trans>Go Back Home</Trans>
-            </Link>
+            <Button asChild variant="ghost" className="text-muted-foreground text-[13px]">
+              <Link to="/documents">
+                <ArrowLeft className="mr-2 h-4 w-4" />
+                <Trans>Back to my documents</Trans>
+              </Link>
+            </Button>
           )}
         </div>
       </div>

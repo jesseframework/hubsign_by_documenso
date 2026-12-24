@@ -1,9 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { msg } from '@lingui/core/macro';
 import { useLingui } from '@lingui/react';
 import { Trans } from '@lingui/react/macro';
-import { PlusIcon, Trash2Icon, UsersIcon } from 'lucide-react';
+import { ClockIcon, PlusIcon, RotateCwIcon, Trash2Icon, UsersIcon } from 'lucide-react';
 
 import { trpc } from '@documenso/trpc/react';
 import { Button } from '@documenso/ui/primitives/button';
@@ -11,6 +11,7 @@ import { Input } from '@documenso/ui/primitives/input';
 import { useToast } from '@documenso/ui/primitives/use-toast';
 
 import { appMetaTags } from '~/utils/meta';
+import { OrgAdminGuard } from '~/components/general/org-admin-guard';
 
 export function meta() {
   return appMetaTags('Organization Members');
@@ -24,7 +25,50 @@ const roleColors: Record<string, string> = {
   MEMBER: 'bg-muted text-muted-foreground',
 };
 
-export default function OrgMembersPage() {
+// `≥1h` rounds down to whole hours ("23h"); under an hour switches to minutes,
+// rounded up so a link with seconds left still reads "1m" rather than "0m".
+function formatRemaining(ms: number): string {
+  const totalMinutes = Math.ceil(ms / 60_000);
+  if (totalMinutes >= 60) {
+    return `${Math.floor(totalMinutes / 60)}h`;
+  }
+  return `${totalMinutes}m`;
+}
+
+/**
+ * Countdown to a member's set-password link expiring — only rendered for
+ * members still locked out (`mustChangePassword: true`). `null` covers both
+ * "no live token" and "already past its expiry", since a stranded member
+ * needs the same Resend action either way.
+ */
+function InviteExpiryBadge({ expiresAt }: { expiresAt: string | Date | null }) {
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(id);
+  }, []);
+
+  const remainingMs = expiresAt ? new Date(expiresAt).getTime() - now : 0;
+
+  if (remainingMs <= 0) {
+    return (
+      <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-destructive/10 px-2 py-0.5 text-[10px] font-medium text-destructive">
+        <ClockIcon className="h-3 w-3" />
+        <Trans>Expired</Trans>
+      </span>
+    );
+  }
+
+  return (
+    <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-status-pending-bg px-2 py-0.5 text-[10px] font-medium text-status-pending-text">
+      <ClockIcon className="h-3 w-3" />
+      {formatRemaining(remainingMs)}
+    </span>
+  );
+}
+
+function OrgMembersPage() {
   const { _ } = useLingui();
   const { toast } = useToast();
   const utils = trpc.useUtils();
@@ -69,6 +113,19 @@ export default function OrgMembersPage() {
     onSuccess: () => {
       void utils.org.getMyOrganization.invalidate();
       toast({ title: _(msg`Member removed`) });
+    },
+    onError: (err) => {
+      toast({ title: _(msg`Error`), description: err.message, variant: 'destructive' });
+    },
+  });
+
+  const resendInvite = trpc.org.resendMemberInvite.useMutation({
+    onSuccess: (result) => {
+      void utils.org.getMyOrganization.invalidate();
+      toast({
+        title: _(msg`Invite resent`),
+        description: _(msg`A new link was emailed to ${result.email}.`),
+      });
     },
     onError: (err) => {
       toast({ title: _(msg`Error`), description: err.message, variant: 'destructive' });
@@ -177,6 +234,13 @@ export default function OrgMembersPage() {
         </div>
       )}
 
+      {/*
+        Domain-matched accounts that already exist but belong to no organization.
+        Deliberately a separate list rather than rows in the members table: these
+        people are NOT members yet and must not be counted as such.
+      */}
+      {isAdmin && <DomainCandidates />}
+
       {/* Members list */}
       <div className="rounded-[var(--r)] border border-border bg-card">
         <table className="w-full">
@@ -194,6 +258,9 @@ export default function OrgMembersPage() {
                 <td className="px-4 py-3">
                   <p className="text-[13px] font-medium">{member.user.name || 'Unnamed'}</p>
                   <p className="text-[11px] text-muted-foreground">{member.user.email}</p>
+                  {member.user.mustChangePassword && (
+                    <InviteExpiryBadge expiresAt={member.inviteExpiresAt} />
+                  )}
                 </td>
                 <td className="px-4 py-3">
                   {isAdmin ? (
@@ -219,15 +286,30 @@ export default function OrgMembersPage() {
                 </td>
                 {isAdmin && (
                   <td className="px-4 py-3 text-right">
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-7 gap-1 text-[11px] text-destructive"
-                      onClick={() => void remove.mutateAsync({ memberId: member.id })}
-                    >
-                      <Trash2Icon className="h-3 w-3" />
-                      Remove
-                    </Button>
+                    <div className="flex justify-end gap-1">
+                      {member.user.mustChangePassword && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 gap-1 text-[11px]"
+                          loading={resendInvite.isPending && resendInvite.variables?.memberId === member.id}
+                          disabled={resendInvite.isPending}
+                          onClick={() => void resendInvite.mutateAsync({ memberId: member.id })}
+                        >
+                          <RotateCwIcon className="h-3 w-3" />
+                          Resend
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 gap-1 text-[11px] text-destructive"
+                        onClick={() => void remove.mutateAsync({ memberId: member.id })}
+                      >
+                        <Trash2Icon className="h-3 w-3" />
+                        Remove
+                      </Button>
+                    </div>
                   </td>
                 )}
               </tr>
@@ -236,5 +318,193 @@ export default function OrgMembersPage() {
         </table>
       </div>
     </div>
+  );
+}
+
+/**
+ * Existing HubSign accounts on one of the org's configured email domains that
+ * aren't in any organization yet — adoptable in one click instead of re-inviting
+ * someone who already has an account.
+ *
+ * Rendered separately from the members table on purpose: "pending" here means
+ * *not a member*, and folding them into that table would inflate the member
+ * count and imply access they do not have.
+ */
+const DomainCandidates = () => {
+  const { _ } = useLingui();
+  const { toast } = useToast();
+  const utils = trpc.useUtils();
+
+  const { data, isLoading } = trpc.org.listDomainCandidates.useQuery();
+  const [roleByUser, setRoleByUser] = useState<Record<number, string>>({});
+  const [seatByUser, setSeatByUser] = useState<Record<number, string>>({});
+
+  const convert = trpc.org.convertDomainCandidate.useMutation({
+    onSuccess: async (result) => {
+      await Promise.all([
+        utils.org.listDomainCandidates.invalidate(),
+        utils.org.getMyOrganization.invalidate(),
+      ]);
+
+      // The membership can succeed while the seat fails (no seats left, for
+      // instance). Reporting only "added" would hide that they're unlicensed.
+      if (result.seat.error) {
+        toast({
+          title: _(msg`${result.email} added, but no seat was assigned`),
+          description: result.seat.error,
+          variant: 'destructive',
+        });
+      } else if (result.seat.assigned) {
+        const tier = result.seat.tier ?? 'licensed';
+        toast({ title: _(msg`${result.email} added with a ${tier} seat`) });
+      } else {
+        toast({ title: _(msg`${result.email} added to the organization`) });
+      }
+    },
+    onError: (error) => toast({ title: error.message, variant: 'destructive' }),
+  });
+
+  const seatOptions = (data?.seatPlans ?? []).filter((p) => p.available > 0);
+
+  // Nothing configured, or nothing to adopt — stay out of the way entirely.
+  if (isLoading || !data || (data.candidates.length === 0 && data.ignoredPublicDomains.length === 0)) {
+    return null;
+  }
+
+  return (
+    <div className="rounded-[var(--r)] border border-border bg-card p-4">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h3 className="text-[14px] font-semibold">
+            <Trans>Pending from your domains</Trans>
+          </h3>
+          <p className="mt-0.5 text-[12px] text-muted-foreground">
+            {data.domains.length > 0 ? (
+              <Trans>
+                Existing HubSign accounts on {data.domains.join(', ')} that aren't in an
+                organization yet.
+              </Trans>
+            ) : (
+              <Trans>No claimable domains are configured.</Trans>
+            )}
+          </p>
+        </div>
+      </div>
+
+      {/*
+        Said plainly because the constraint is not obvious: domains are not
+        verified, so this can only ever offer unaffiliated accounts.
+      */}
+      {data.ignoredPublicDomains.length > 0 && (
+        <p className="mt-2 rounded-[var(--r-sm)] bg-status-pending-bg px-2.5 py-1.5 text-[11px] text-status-pending-text">
+          <Trans>
+            Ignoring {data.ignoredPublicDomains.join(', ')} — shared mailbox providers can't be
+            claimed, since they identify no single organization.
+          </Trans>
+        </p>
+      )}
+
+      {data.candidates.length === 0 ? (
+        <p className="mt-3 text-[12px] text-muted-foreground">
+          <Trans>No unaffiliated accounts found on these domains.</Trans>
+        </p>
+      ) : (
+        <ul className="mt-3 divide-y divide-border">
+          {data.candidates.map((candidate) => (
+            <li key={candidate.id} className="flex items-center justify-between gap-3 py-2.5">
+              <div className="min-w-0">
+                <p className="truncate text-[13px] font-medium">
+                  {candidate.name || candidate.email}
+                </p>
+                <p className="truncate text-[11px] text-muted-foreground">{candidate.email}</p>
+                {/*
+                  Shown before the click, not after: seating them cancels their
+                  own subscription, and that is the admin's decision to make
+                  knowingly.
+                */}
+                {candidate.hasPersonalPlan && (
+                  <p className="mt-0.5 text-[11px] text-status-pending-text">
+                    <Trans>
+                      Has a personal subscription — assigning a seat cancels it (prorated credit).
+                    </Trans>
+                  </p>
+                )}
+              </div>
+
+              <div className="flex flex-shrink-0 items-center gap-2">
+                <span className="rounded-full bg-status-pending-bg px-2 py-0.5 text-[10px] font-medium text-status-pending-text">
+                  <Trans>Pending</Trans>
+                </span>
+
+                <select
+                  className="h-7 rounded-[var(--r-sm)] border border-border bg-background px-1.5 text-[12px]"
+                  value={seatByUser[candidate.id] ?? ''}
+                  onChange={(e) =>
+                    setSeatByUser((prev) => ({ ...prev, [candidate.id]: e.target.value }))
+                  }
+                  aria-label={`Seat for ${candidate.email}`}
+                >
+                  <option value="">No seat</option>
+                  {seatOptions.map((plan) => (
+                    <option key={plan.tier} value={plan.tier}>
+                      {plan.tier} ({plan.available} left)
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  className="h-7 rounded-[var(--r-sm)] border border-border bg-background px-1.5 text-[12px]"
+                  value={roleByUser[candidate.id] ?? 'MEMBER'}
+                  onChange={(e) =>
+                    setRoleByUser((prev) => ({ ...prev, [candidate.id]: e.target.value }))
+                  }
+                  aria-label={`Role for ${candidate.email}`}
+                >
+                  <option value="MEMBER">Member</option>
+                  <option value="MANAGER">Manager</option>
+                  <option value="TEAM_ADMIN">Team Admin</option>
+                  <option value="DMS_ADMIN">DMS Admin</option>
+                  <option value="ORG_ADMIN">Org Admin</option>
+                </select>
+
+                <Button
+                  size="sm"
+                  className="h-7 text-[12px]"
+                  loading={convert.isPending && convert.variables?.userId === candidate.id}
+                  disabled={convert.isPending}
+                  onClick={() => {
+                    const seatTier = seatByUser[candidate.id] || undefined;
+
+                    convert.mutate({
+                      userId: candidate.id,
+                      role: (roleByUser[candidate.id] ?? 'MEMBER') as 'MEMBER',
+                      seatTier: seatTier as 'BUSINESS' | undefined,
+                      // Only pre-acknowledged when the admin can actually see the
+                      // warning above AND chose to consume a seat, so the
+                      // cancellation is never a surprise.
+                      acknowledgeCancelPersonalPlan: Boolean(seatTier && candidate.hasPersonalPlan),
+                    });
+                  }}
+                >
+                  <Trans>Convert</Trans>
+                </Button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+};
+
+/**
+ * Administrative screen: withheld from ordinary members. The sidebar also
+ * hides the link, but that alone would leave the URL directly reachable.
+ */
+export default function OrgMembersPageRoute() {
+  return (
+    <OrgAdminGuard>
+      <OrgMembersPage />
+    </OrgAdminGuard>
   );
 }

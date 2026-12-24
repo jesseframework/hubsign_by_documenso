@@ -65,11 +65,22 @@ services:
         sync: false
       - key: NEXT_PRIVATE_STRIPE_WEBHOOK_SECRET
         sync: false
+      # Client-side (pk_live_...) key for embedded checkout — was documented in
+      # .env.example but never wired into this blueprint, so it was likely
+      # never set on the actual service at all. Find it in the Stripe
+      # Dashboard under Developers > API keys (NOT the same as the secret key
+      # above).
+      - key: NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY
+        sync: false
 
       # Features
       - key: NEXT_PUBLIC_POSTHOG_KEY
         sync: false
       - key: NEXT_PUBLIC_FEATURE_BILLING_ENABLED
+        sync: false
+      # "shared" | "dedicated", defaults to "dedicated" if unset. Set to
+      # "shared" only on the main app-hubsign-io production stack.
+      - key: NEXT_PUBLIC_DEPLOYMENT_TYPE
         sync: false
 
       # Storage
@@ -86,6 +97,31 @@ services:
       - key: NEXT_PRIVATE_UPLOAD_ACCESS_KEY_ID
         sync: false
       - key: NEXT_PRIVATE_UPLOAD_SECRET_ACCESS_KEY
+        sync: false
+
+      # Push notifications (Firebase Cloud Messaging).
+      # Optional — leave every value blank to disable push entirely.
+      # NEXT_PUBLIC_* are read at runtime (root.tsx injects them into
+      # window.__ENV__), so setting them takes effect on restart, no rebuild.
+      # NEXT_PRIVATE_FCM_SERVICE_ACCOUNT_JSON is the service-account key file
+      # base64-encoded (`base64 -i serviceAccountKey.json`), not raw JSON.
+      - key: NEXT_PUBLIC_FIREBASE_API_KEY
+        sync: false
+      - key: NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN
+        sync: false
+      - key: NEXT_PUBLIC_FIREBASE_PROJECT_ID
+        sync: false
+      - key: NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET
+        sync: false
+      - key: NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID
+        sync: false
+      - key: NEXT_PUBLIC_FIREBASE_APP_ID
+        sync: false
+      - key: NEXT_PUBLIC_FIREBASE_VAPID_KEY
+        sync: false
+      - key: NEXT_PRIVATE_FCM_PROJECT_ID
+        sync: false
+      - key: NEXT_PRIVATE_FCM_SERVICE_ACCOUNT_JSON
         sync: false
 
       # Crypto

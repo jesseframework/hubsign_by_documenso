@@ -1,0 +1,240 @@
+---
+title: Metadata
+description: Your reference list of vendors and contacts, imported from a CSV, used to turn what OCR read into a real email address.
+---
+
+import { Callout, Steps } from 'nextra/components';
+
+# Metadata
+
+**Settings → Documents → Metadata Fields** is your own reference list — vendors, contacts, whoever
+you deal with regularly — held as records that automation can look things up in.
+
+## The problem it solves
+
+OCR reads a vendor's **name** off an invoice. It does not read their email address,
+their account number, or who at your company signs for them. Those live in your
+head or in a spreadsheet.
+
+Without Metadata, a workflow that should email the vendor has nowhere to get the
+address from, so every such rule has to be hard-coded per vendor. With it, the
+workflow looks the name up and gets everything else.
+
+```mermaid
+flowchart LR
+    A[Invoice arrives<br/>OCR reads 'Northgate Supplies'] --> B[LOOKUP_METADATA<br/>find that name]
+    B --> C[Record returns email,<br/>contact, phone, role]
+    C --> D[Workflow emails the<br/>right person automatically]
+```
+
+## What a record holds
+
+| Field | Purpose |
+|---|---|
+| **Category** | The grouping — `vendor`, `signee`, whatever you need. Lookups are always scoped to one category |
+| **Name** | The display name, and the value a lookup matches on |
+| **Contact name** | The person at that organization |
+| **Email** | Used when automation needs to email them |
+| **Role** | e.g. `SIGNER` |
+| **Phone** | Reference |
+| **Keywords** | Alternative spellings that should match this record — see below |
+| **OCR template** | The extraction template to prefer for this vendor's documents |
+| **Terms code** | How long this vendor gives you to pay, e.g. `30d` — see below |
+
+Records are unique on **category + name**. Importing the same name twice in a
+category updates the existing record rather than creating a duplicate.
+
+## Terms code
+
+The terms code is how long a vendor gives you to pay. It is what dates an invoice
+that does not state a due date of its own.
+
+`30d` · `net30` · `NET 30` · `n/30` · `30` all mean thirty days. `0d`, `cod` and
+`due on receipt` mean due immediately. Anything that cannot be read is refused
+rather than guessed at — on the form you get a warning as you type, and on import
+the row lands with the code left unset and a note in the import errors.
+
+**Why it matters:** the dashboard's *Signature Aging* and *Overdue by vendor*
+figures are measured against each invoice's due date, in this order:
+
+<Steps>
+### The due date printed on the invoice
+
+Whatever OCR read off the page. What the document itself says always wins — a
+vendor's standing terms are a rule of thumb, the printed date is the agreement for
+that invoice.
+
+### The invoice date plus this vendor's terms code
+
+Terms run from the invoice date, not from the day the email happened to arrive.
+Otherwise a supplier who posts late is rewarded with extra credit.
+
+### Arrival plus this vendor's terms code
+
+Only when the invoice date is missing too, or is written in an all-numeric form
+like `03/04/2026` that could be either 3 April or 4 March. HubSign refuses to guess
+between those, because a month in the wrong direction either hides a late payment
+or starts a dunning letter that should not exist.
+</Steps>
+
+<Callout type="warning">
+  An invoice with no printed due date, from a vendor with no terms code, **cannot be
+  aged at all**. It is counted and labelled — "No due date" on the aging chart,
+  "undated" under the vendor chart — rather than quietly left out, because a queue
+  nobody can measure and a queue that is up to date look identical otherwise.
+</Callout>
+
+A new record created on the Metadata page starts at `30d`. That is a starting
+point, not a fact about your supplier — change it to whatever you actually agreed.
+
+## The metadata file
+
+Metadata is normally loaded in bulk from a CSV rather than typed in one at a time.
+
+<Steps>
+### Download the template
+
+**Download template** gives you `hubsign-metadata-template.csv`, already containing
+the correct header row and two example rows to overwrite.
+
+Start from it rather than building a CSV by hand — the column order matters, and the
+file is written with a UTF-8 byte-order mark so Excel opens accented names correctly
+instead of mangling them.
+
+### Fill it in
+
+The columns, in order:
+
+```
+Category,Name,Contact name,Email,Role,Phone,Keywords,OCR template
+vendor,Skidd View Ltd.,Jane Doe,jane.doe@skiddview.com,SIGNER,+1 555 0100,"skidd, skidd view, consulting",
+vendor,Northgate Supplies,Sam Patel,sam@northgate.example,SIGNER,+1 555 0142,"northgate, northgate supplies",
+```
+
+Only **Category** and **Name** are required. Leave anything you do not have empty.
+
+### Import CSV
+
+Rows are created or updated in one pass. Any row that cannot be read is **skipped
+and reported** rather than aborting the import — you get a count and the first ten
+problem rows back, so a single bad line does not cost you the other four hundred.
+
+Fix the reported rows and import the file again. Re-importing is safe: matching
+records are updated, not duplicated.
+</Steps>
+
+<Callout type="info">
+  Keep the CSV as your source of truth and re-import when it changes. It is easier to
+  review a spreadsheet of two hundred vendors than two hundred screens, and the import
+  is idempotent.
+</Callout>
+
+## Keywords — the field that does the real work
+
+OCR does not return the name the way you filed it. An invoice header might read
+`NORTHGATE SUPPLIES LTD`, `Northgate Supplies Limited`, or just `Northgate`. An exact
+match on your stored name fails on all three.
+
+Keywords are the alternative spellings that should resolve to this record. Put in
+whatever actually appears on the documents:
+
+```
+northgate, northgate supplies, northgate ltd
+```
+
+Separate them with **commas or semicolons**. Semicolons are accepted deliberately —
+a cell containing commas has to be quoted in CSV, and hand-edited files frequently
+are not, so `a; b; c` survives where `a, b, c` unquoted would not.
+
+<Callout type="warning">
+  Keywords match **whole words**, so `it` will not fire on "unit" — but a keyword of
+  `north` still matches "Northgate Supplies" as a word on its own, and the **first**
+  matching record wins. When several records match, the first is still used and the
+  result carries `ambiguous: true` and a `matches` list; the run log names every
+  record that collided. Gate on `{{vars.<saveAs>.ambiguous}}` if a wrong pick would
+  be expensive.
+</Callout>
+
+## How a workflow uses it
+
+The `LOOKUP_METADATA` action in [Workflows](/organization/workflows) has two modes.
+
+**Exact** — you know the field holding the name:
+
+```json
+{
+  "type": "ACTION",
+  "config": {
+    "action": "LOOKUP_METADATA",
+    "category": "vendor",
+    "key": "{{payload.extractedData.vendor_name}}",
+    "saveAs": "vendor"
+  }
+}
+```
+
+The name is normalised — lowercased and trimmed — before matching, so casing and
+stray spaces do not matter.
+
+**Keyword** — omit `key`, and it scans text for each record's keywords instead. Left
+blank, it searches **every OCR field on the document plus its type and title**, which
+is usually what you want: the vendor name might have been read into any field, or
+none.
+
+```json
+{
+  "type": "ACTION",
+  "config": {
+    "action": "LOOKUP_METADATA",
+    "category": "vendor",
+    "saveAs": "vendor"
+  }
+}
+```
+
+### Searching the whole document
+
+Those OCR fields are around fifteen short values, so a keyword that is not *in* one
+of them cannot be found — a project code, a site name, a phrase like `net 30`. Add
+`searchDocumentText` and the scan covers the document's full OCR text as well:
+
+```json
+{
+  "type": "ACTION",
+  "config": {
+    "action": "LOOKUP_METADATA",
+    "category": "vendor",
+    "searchDocumentText": true,
+    "saveAs": "vendor"
+  }
+}
+```
+
+It is off by default because it genuinely changes which records match — a whole page
+of text offers far more for a loose keyword to catch than fifteen fields do. Turn it
+on where you need it, and keep those keywords specific.
+
+This applies to documents arriving through the
+[Signature Inbox](/organization/signature-inbox), which is where the full text is stored. It is read at match time rather than carried
+on the event, so it costs nothing for workflows that do not ask for it.
+
+Either way the match lands in the run variable you name, and later steps use it:
+
+```
+{{vars.vendor.email}}
+{{vars.vendor.label}}
+{{vars.vendor.phone}}
+```
+
+## When nothing matches
+
+The action returns `found: false` rather than failing the run. **A later step that
+emails `{{vars.vendor.email}}` will then have no address.**
+
+Guard it with a `CONDITION` step on `vars.vendor.found` before any step that depends
+on the lookup, so an unrecognised vendor skips the notification instead of attempting
+to send to nobody.
+
+That is also the signal to add the vendor — or add a keyword to an existing record.
+An unmatched vendor is usually a spelling you have not captured yet, not a missing
+record.

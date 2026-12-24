@@ -45,6 +45,10 @@
     --primary: 254 97% 67%;
     --primary-foreground: 0 0% 100%;
 
+    /* Chart series hue. Overridden per-org from `brandingPrimaryColor` by
+       OrgBrandingProvider; this is the fallback for orgs with no branding. */
+    --brand-chart: 254 97% 67%;
+
     /* ── Secondary ── */
     --secondary: 252 14% 96%;
     --secondary-foreground: 252 60% 9%;
@@ -159,6 +163,9 @@
     --primary: 254 97% 70%;
     --primary-foreground: 0 0% 100%;
 
+    /* See the light-mode note; same fallback, stepped for the dark surface. */
+    --brand-chart: 254 97% 70%;
+
     /* ── Secondary ── */
     --secondary: 240 14% 16%;
     --secondary-foreground: 252 60% 85%;
@@ -244,6 +251,19 @@
 .sidebar-main {
   margin-left: var(--sidebar-w);
   flex: 1;
+  /*
+    A flex item defaults to `min-width: auto`, meaning it refuses to shrink below
+    its content. One wide table anywhere on a page therefore widened this column
+    past the viewport, and because the sidebar's width is a margin on it, the
+    document grew a horizontal scrollbar that dragged the sticky top bar and every
+    page header off to the right with it.
+
+    Zero lets the column keep to the viewport and leaves the scrolling to whatever
+    is actually too wide — which is why the inbox grid carries `overflow-x-auto`.
+    Nothing is clipped: content without its own scroll container still overflows
+    and is still reachable, exactly as before.
+  */
+  min-width: 0;
   min-height: 100vh;
   display: flex;
   flex-direction: column;

@@ -18,8 +18,10 @@ import type { RequestMetadata } from '../../universal/extract-request-metadata';
 import { getFileServerSide } from '../../universal/upload/get-file.server';
 import { putPdfFileServerSide } from '../../universal/upload/put-file.server';
 import { fieldsContainUnsignedRequiredField } from '../../utils/advanced-fields-helpers';
+import { shouldIncludeSigningCertificate } from '../../utils/signing-certificate';
 import { decryptSecondaryData } from '../crypto/decrypt';
 import { getCertificatePdf } from '../htmltopdf/get-certificate-pdf';
+import { embedAnnotationsOnPdf } from '../annotations/embed-annotations-on-pdf';
 import { addRejectionStampToPdf } from '../pdf/add-rejection-stamp-to-pdf';
 import { encryptPdfWithPassword } from '../pdf/encrypt-pdf';
 import { flattenAnnotations } from '../pdf/flatten-annotations';
@@ -28,6 +30,7 @@ import { insertFieldInPDF } from '../pdf/insert-field-in-pdf';
 import { legacy_insertFieldInPDF } from '../pdf/legacy-insert-field-in-pdf';
 import { normalizeSignatureAppearances } from '../pdf/normalize-signature-appearances';
 import { embedStampsOnPdf } from '../stamps/embed-stamp-on-pdf';
+import { publishInboxEventForDocument } from '../inbox/publish-document-change';
 import { triggerWebhook } from '../webhooks/trigger/trigger-webhook';
 import { sendCompletedEmail } from './send-completed-email';
 
@@ -59,6 +62,11 @@ export const sealDocument = async ({
               includeSigningCertificate: true,
             },
           },
+        },
+      },
+      organization: {
+        select: {
+          includeSigningCertificate: true,
         },
       },
     },
@@ -121,26 +129,28 @@ export const sealDocument = async ({
   // !: Need to write the fields onto the document as a hard copy
   const pdfData = await getFileServerSide(documentData);
 
-  const certificateData =
-    (document.team?.teamGlobalSettings?.includeSigningCertificate ?? true)
-      ? await getCertificatePdf({
-          documentId,
-          language: document.documentMeta?.language,
-          // Tell the renderer the seal's terminal state so the audit page
-          // shows "Completed" / "Rejected" instead of the live "Pending".
-          completionStatus: isRejected ? 'REJECTED' : 'COMPLETED',
-        }).catch((err) => {
-          // Don't abort the seal — but make this loud so we don't keep
-          // silently shipping certificate-less PDFs to production. Most
-          // common cause: Chromium / Playwright not installed in the
-          // production image (dev images already have it from npm install).
-          console.error(
-            '[seal-document] Failed to render audit certificate. Document will be sealed without it.',
-            err,
-          );
-          return null;
-        })
-      : null;
+  const certificateData = shouldIncludeSigningCertificate({
+    teamSetting: document.team?.teamGlobalSettings?.includeSigningCertificate,
+    organizationSetting: document.organization?.includeSigningCertificate,
+  })
+    ? await getCertificatePdf({
+        documentId,
+        language: document.documentMeta?.language,
+        // Tell the renderer the seal's terminal state so the audit page
+        // shows "Completed" / "Rejected" instead of the live "Pending".
+        completionStatus: isRejected ? 'REJECTED' : 'COMPLETED',
+      }).catch((err) => {
+        // Don't abort the seal — but make this loud so we don't keep
+        // silently shipping certificate-less PDFs to production. Most
+        // common cause: Chromium / Playwright not installed in the
+        // production image (dev images already have it from npm install).
+        console.error(
+          '[seal-document] Failed to render audit certificate. Document will be sealed without it.',
+          err,
+        );
+        return null;
+      })
+    : null;
 
   const doc = await PDFDocument.load(pdfData);
 
@@ -182,6 +192,11 @@ export const sealDocument = async ({
   // a broken placement logs and is skipped rather than aborting the seal.
   if (!isRejected) {
     await embedStampsOnPdf(doc, document.id);
+
+    // Markup — highlights, pen strokes and notes — goes on last so it reads as
+    // annotation over the finished document rather than something a stamp or a
+    // signature can land on top of. Best-effort for the same reason as stamps.
+    await embedAnnotationsOnPdf(doc, document.id);
   }
 
   // Re-flatten post-insertion to handle fields that create arcoFields
@@ -325,6 +340,9 @@ export const sealDocument = async ({
     userId: document.userId,
     teamId: document.teamId ?? undefined,
   });
+
+  // Move any open Signature Inbox view watching this document.
+  await publishInboxEventForDocument(document.id);
 
   // Auto-file completed documents into DMS (if enabled)
   if (!isRejected && !isResealing) {

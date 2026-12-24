@@ -51,7 +51,9 @@ import { teamGlobalSettingsToBranding } from '../../utils/team-global-settings-t
 import { formatDocumentsPath } from '../../utils/teams';
 import { sendDocument } from '../document/send-document';
 import { validateFieldAuth } from '../document/validate-field-auth';
+import { trimSignatureImage } from '../field/trim-signature-image';
 import { triggerWebhook } from '../webhooks/trigger/trigger-webhook';
+import { resolveOrganizationId } from '../workflow/resolve-organization-id';
 
 export type CreateDocumentFromDirectTemplateOptions = {
   directRecipientName?: string;
@@ -229,7 +231,8 @@ export const createDocumentFromDirectTemplate = async ({
 
       let customText = !isSignatureField ? value : '';
 
-      const signatureImageAsBase64 = isSignatureField && isBase64 ? value : undefined;
+      const signatureImageAsBase64 =
+        isSignatureField && isBase64 && value ? await trimSignatureImage(value) : undefined;
       const typedSignature = isSignatureField && !isBase64 ? value : undefined;
 
       if (templateField.type === FieldType.DATE) {
@@ -264,6 +267,23 @@ export const createDocumentFromDirectTemplate = async ({
 
   const initialRequestTime = new Date();
 
+  // Stamp the owning org at creation. The document belongs to the template's
+  // owner, not to the (unauthenticated) direct-link signer, so resolve from
+  // the template's team/owner.
+  const organizationId = await resolveOrganizationId({
+    teamId: template.teamId,
+    userId: template.userId,
+  });
+
+  // KNOWN GAP: the DOCUMENT_SIGN business-rule gate is NOT evaluated on this
+  // path, so a direct template link completes a signature without consulting
+  // any rule that `completeDocumentWithToken` would enforce.
+  //
+  // Wiring it here is not a one-liner: the document is created inside the
+  // transaction below, and the rule providers query by document id through the
+  // global client, so they would see nothing until it commits. Doing this
+  // properly means splitting creation from completion. Left explicit rather
+  // than quietly unenforced — see the note on the Business Rules page.
   const { documentId, recipientId, token } = await prisma.$transaction(async (tx) => {
     const documentData = await tx.documentData.create({
       data: {
@@ -281,6 +301,7 @@ export const createDocumentFromDirectTemplate = async ({
         templateId: template.id,
         userId: template.userId,
         teamId: template.teamId,
+        organizationId,
         title: template.title,
         createdAt: initialRequestTime,
         status: DocumentStatus.PENDING,

@@ -57,8 +57,8 @@ model User {
   // to set a password on first login.
   mustChangePassword Boolean @default(false)
 
-  pushTokens         PushDeviceToken[]
-  pushNotifPrefs     PushNotificationPreference?
+  pushTokens     PushDeviceToken[]
+  pushNotifPrefs PushNotificationPreference?
 
   accounts             Account[]
   sessions             Session[]
@@ -74,41 +74,50 @@ model User {
   twoFactorBackupCodes String?
   url                  String?              @unique
 
-  profile            UserProfile?
-  verificationTokens VerificationToken[]
-  apiTokens          ApiToken[]
-  templates          Template[]
-  securityAuditLogs  UserSecurityAuditLog[]
-  webhooks           Webhook[]
-  siteSettings       SiteSettings[]
-  passkeys           Passkey[]
-  avatarImage        AvatarImage?           @relation(fields: [avatarImageId], references: [id], onDelete: SetNull)
+  profile             UserProfile?
+  verificationTokens  VerificationToken[]
+  apiTokens           ApiToken[]
+  templates           Template[]
+  securityAuditLogs   UserSecurityAuditLog[]
+  webhooks            Webhook[]
+  siteSettings        SiteSettings[]
+  passkeys            Passkey[]
+  avatarImage         AvatarImage?           @relation(fields: [avatarImageId], references: [id], onDelete: SetNull)
+  documentAnnotations DocumentAnnotation[]
 
   // DMS relations
-  dmsLocations          DmsLocation[]
-  dmsDocuments          DmsDocument[]
-  dmsCheckedOutDocs     DmsDocument[] @relation("DmsCheckedOutBy")
-  dmsVersions           DmsVersion[]
-  dmsRetrievalRequests  DmsRetrievalRequest[] @relation("DmsRetrievalRequester")
-  dmsRetrievalApprovals DmsRetrievalRequest[] @relation("DmsRetrievalApprover")
-  dmsFilingRules        DmsFilingRule[]
-  dmsAuditLogs          DmsAuditLog[]
-  dmsComments           DmsComment[]
-  dmsWorkflowsInitiated DmsWorkflow[] @relation("DmsWorkflowInitiator")
-  dmsWorkflowSteps      DmsWorkflowStep[] @relation("DmsWorkflowAssignee")
-  dmsPermissions        DmsPermission[]
-  dmsPermissionsGranted DmsPermission[] @relation("DmsPermissionGranter")
-  dmsDocumentLinks      DmsDocumentLink[]
-  dmsFavorites          DmsFavorite[]
-  dmsShareLinks         DmsShareLink[]
-  dmsAutoFilingSettings DmsAutoFilingSettings?
-  organizationMemberships OrganizationMember[]
-  dmsOrgPermissionsGranted DmsOrgPermission[] @relation("DmsOrgPermissionGranter")
-  dmsRecycleBinItems    DmsRecycleBinItem[] @relation("DmsRecycleBinDeleter")
-  dmsSavedSearches      DmsSavedSearch[]
-  dmsAiConversations    DmsAiConversation[]
-  dmsAiUsage            DmsAiUsage[]
-  createdWorkflows      Workflow[]            @relation("UserCreatedWorkflows")
+  dmsLocations             DmsLocation[]
+  dmsDocuments             DmsDocument[]
+  dmsCheckedOutDocs        DmsDocument[]            @relation("DmsCheckedOutBy")
+  dmsVersions              DmsVersion[]
+  dmsRetrievalRequests     DmsRetrievalRequest[]    @relation("DmsRetrievalRequester")
+  dmsRetrievalApprovals    DmsRetrievalRequest[]    @relation("DmsRetrievalApprover")
+  dmsFilingRules           DmsFilingRule[]
+  dmsAuditLogs             DmsAuditLog[]
+  dmsComments              DmsComment[]
+  dmsWorkflowsInitiated    DmsWorkflow[]            @relation("DmsWorkflowInitiator")
+  dmsWorkflowSteps         DmsWorkflowStep[]        @relation("DmsWorkflowAssignee")
+  dmsPermissions           DmsPermission[]
+  dmsPermissionsGranted    DmsPermission[]          @relation("DmsPermissionGranter")
+  dmsDocumentLinks         DmsDocumentLink[]
+  dmsFavorites             DmsFavorite[]
+  dmsShareLinks            DmsShareLink[]
+  dmsAutoFilingSettings    DmsAutoFilingSettings?
+  organizationMemberships  OrganizationMember[]
+  dmsOrgPermissionsGranted DmsOrgPermission[]       @relation("DmsOrgPermissionGranter")
+  dmsRecycleBinItems       DmsRecycleBinItem[]      @relation("DmsRecycleBinDeleter")
+  dmsSavedSearches         DmsSavedSearch[]
+  dmsAiConversations       DmsAiConversation[]
+  dmsAiUsage               DmsAiUsage[]
+  createdWorkflows         Workflow[]               @relation("UserCreatedWorkflows")
+  createdEmailTemplates    EmailTemplate[]          @relation("UserCreatedEmailTemplates")
+  createdBusinessRules     BusinessRule[]           @relation("UserCreatedBusinessRules")
+  createdExportTemplates   ExportTemplate[]         @relation("UserCreatedExportTemplates")
+  sentReminders            RecipientReminder[]      @relation("UserSentReminders")
+  inboxFieldEdits          InboxFieldEdit[]         @relation("UserInboxFieldEdits")
+  attachmentOcrRuns        DocumentSupportingFile[] @relation("UserRanAttachmentOcr")
+  decidedRuleOverrides     BusinessRuleOverride[]   @relation("UserDecidedRuleOverrides")
+  assignedRuleOverrides    BusinessRuleOverride[]   @relation("UserAssignedRuleOverrides")
 
   @@index([email])
 }
@@ -272,16 +281,27 @@ enum SubscriptionStatus {
 }
 
 model Subscription {
-  id                Int                @id @default(autoincrement())
-  status            SubscriptionStatus @default(INACTIVE)
-  planId            String             @unique
-  priceId           String
-  periodEnd         DateTime?
-  userId            Int?
-  teamId            Int?               @unique
-  createdAt         DateTime           @default(now())
-  updatedAt         DateTime           @updatedAt
-  cancelAtPeriodEnd Boolean            @default(false)
+  id                              Int                @id @default(autoincrement())
+  status                          SubscriptionStatus @default(INACTIVE)
+  planId                          String             @unique
+  priceId                         String
+  periodEnd                       DateTime?
+  userId                          Int?
+  teamId                          Int?               @unique
+  createdAt                       DateTime           @default(now())
+  updatedAt                       DateTime           @updatedAt
+  cancelAtPeriodEnd               Boolean            @default(false)
+  // Tracks the `periodEnd` a renewal reminder was already sent for, so the
+  // scheduled reminder job doesn't re-send until the subscription renews.
+  renewalReminderSentForPeriodEnd DateTime?
+
+  // License-key activation (WorkHub-minted, INDIVIDUAL grants). When
+  // source='license_key' there is no Stripe price, so the limits resolver
+  // derives the quota from licenseTier/licenseAddons instead of Stripe product
+  // metadata, and `periodEnd` carries the grant's expiry.
+  source        String   @default("stripe") // "stripe" | "license_key"
+  licenseTier   String?
+  licenseAddons String[] @default([])
 
   team Team? @relation(fields: [teamId], references: [id], onDelete: Cascade)
   user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -401,6 +421,11 @@ model Document {
   templateId     Int?
   source         DocumentSource
 
+  /// Owning organization. Resolved at creation from the team's org, falling back
+  /// to the author's earliest membership. Nullable because personal accounts
+  /// legitimately have no organization — never treat null as "any org".
+  organizationId Int?
+
   useLegacyFieldInsertion Boolean @default(false)
 
   // PDF lock: when set, the password (encrypted at rest with the app's secondary key)
@@ -415,9 +440,10 @@ model Document {
   // unsealed docs, also 0 for legacy docs sealed before this column existed.
   certificatePageCount Int @default(0)
 
-  documentData DocumentData @relation(fields: [documentDataId], references: [id], onDelete: Cascade)
-  team         Team?        @relation(fields: [teamId], references: [id])
-  template     Template?    @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  documentData DocumentData  @relation(fields: [documentDataId], references: [id], onDelete: Cascade)
+  team         Team?         @relation(fields: [teamId], references: [id])
+  template     Template?     @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  organization Organization? @relation("OrgDocuments", fields: [organizationId], references: [id], onDelete: SetNull)
 
   auditLogs DocumentAuditLog[]
   folder    Folder?            @relation(fields: [folderId], references: [id], onDelete: Cascade)
@@ -428,13 +454,103 @@ model Document {
 
   stampPlacements DocumentStampPlacement[]
 
+  // Free-form PDF markup laid over the pages, flattened in at seal time
+  annotations DocumentAnnotation[]
+
   // Signature inbox (email-to-sign queue) link
   inboxItem SignatureInboxItem?
+
+  supportingFiles DocumentSupportingFile[]
+
+  ruleOverrides BusinessRuleOverride[]
 
   @@unique([documentDataId])
   @@index([userId])
   @@index([status])
   @@index([folderId])
+  @@index([organizationId])
+  /// The dashboard's hot path: every aggregate filters org + not-deleted, and
+  /// most also filter or group by status.
+  @@index([organizationId, deletedAt, status])
+}
+
+/// A file a signer attached while signing — a PO, a spec sheet, a photo — kept
+/// alongside the document it supports.
+///
+/// Storage mirrors `DocumentData` (`type` + `data`, so S3 or inline base64 per
+/// `NEXT_PUBLIC_UPLOAD_TRANSPORT`) but is held inline rather than by relation:
+/// `DocumentData` is one-to-one with Document and Template, and a document can
+/// have many supporting files.
+model DocumentSupportingFile {
+  id          String @id @default(cuid())
+  documentId  Int
+  /// The signer who uploaded it. Null when an owner/admin attached it directly.
+  recipientId Int?
+
+  /// As supplied by the uploader, sanitized. Shown in the download list.
+  fileName    String
+  /// Sniffed server-side, never taken from the client's Content-Type.
+  contentType String
+  sizeBytes   Int
+
+  type DocumentDataType
+  data String           @db.Text
+
+  createdAt DateTime @default(now())
+
+  // OCR of the attachment itself — used to read a purchase order a signer
+  // attached alongside the invoice.
+  //
+  // Never automatic. These bytes are uploaded by whoever holds a signing token,
+  // with no account behind them, so sending them to an external extraction
+  // service is an egress decision a member of the organization makes
+  // deliberately rather than something the upload triggers.
+  ocrRanAt        DateTime?
+  ocrRanById      Int?
+  ocrError        String?
+  /// What the extractor called it, e.g. "purchase_order". Verbatim.
+  ocrDocumentType String?
+  extractedData   Json?
+  ocrMeta         Json?
+
+  document  Document   @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  recipient Recipient? @relation(fields: [recipientId], references: [id], onDelete: SetNull)
+  ocrRanBy  User?      @relation("UserRanAttachmentOcr", fields: [ocrRanById], references: [id], onDelete: SetNull)
+
+  @@index([documentId])
+  @@index([recipientId])
+}
+
+/// A human correction to an OCR-extracted field on an inbox item.
+///
+/// Extraction is wrong often enough that a value nobody can correct is a dead
+/// end — a misread PO number used to block signing permanently, because the
+/// only writer of `extractedData` was the OCR job. Corrections are recorded
+/// rather than applied silently: a figure a person typed and a figure the
+/// extractor read are different kinds of evidence, and anyone auditing the
+/// document later needs to be able to tell them apart.
+model InboxFieldEdit {
+  id            String   @id @default(cuid())
+  inboxItemId   String
+  /// The key inside `extractedData`, e.g. "po_number".
+  field         String
+  previousValue String?
+  newValue      String?
+  editedById    Int?
+  editedAt      DateTime @default(now())
+
+  /// Where the value came from: "HUMAN" when somebody typed it, or
+  /// "ATTACHMENT_OCR" when it was read out of a document the signer attached.
+  /// The distinction is shown on screen — a number lifted from an attached
+  /// purchase order is not the same evidence as one a person vouched for.
+  source       String  @default("HUMAN")
+  /// Free text qualifying the source, e.g. the attachment's file name.
+  sourceDetail String?
+
+  inboxItem SignatureInboxItem @relation(fields: [inboxItemId], references: [id], onDelete: Cascade)
+  editedBy  User?              @relation("UserInboxFieldEdits", fields: [editedById], references: [id], onDelete: SetNull)
+
+  @@index([inboxItemId, editedAt])
 }
 
 model DocumentAuditLog {
@@ -528,11 +644,11 @@ enum RecipientRole {
 
 /// @zod.import(["import { ZRecipientAuthOptionsSchema } from '@documenso/lib/types/document-auth';"])
 model Recipient {
-  id                   Int                   @id @default(autoincrement())
+  id                   Int                      @id @default(autoincrement())
   documentId           Int?
   templateId           Int?
-  email                String                @db.VarChar(255)
-  name                 String                @default("") @db.VarChar(255)
+  email                String                   @db.VarChar(255)
+  name                 String                   @default("") @db.VarChar(255)
   token                String
   documentDeletedAt    DateTime?
   expired              DateTime?
@@ -540,25 +656,69 @@ model Recipient {
   authOptions          Json? /// [RecipientAuthOptions] @zod.custom.use(ZRecipientAuthOptionsSchema)
   signingOrder         Int? /// @zod.number.describe("The order in which the recipient should sign the document. Only works if the document is set to sequential signing.")
   rejectionReason      String?
-  role                 RecipientRole         @default(SIGNER)
-  readStatus           ReadStatus            @default(NOT_OPENED)
-  signingStatus        SigningStatus         @default(NOT_SIGNED)
-  sendStatus           SendStatus            @default(NOT_SENT)
-  document             Document?             @relation(fields: [documentId], references: [id], onDelete: Cascade)
-  template             Template?             @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  role                 RecipientRole            @default(SIGNER)
+  readStatus           ReadStatus               @default(NOT_OPENED)
+  signingStatus        SigningStatus            @default(NOT_SIGNED)
+  sendStatus           SendStatus               @default(NOT_SENT)
+  document             Document?                @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  template             Template?                @relation(fields: [templateId], references: [id], onDelete: Cascade)
   fields               Field[]
   signatures           Signature[]
+  supportingFiles      DocumentSupportingFile[]
   fieldSignedPositions FieldSignedPosition[]
+  ruleOverrideRequests BusinessRuleOverride[]
+  annotations          DocumentAnnotation[]
 
-  // Sign reminder tracking
+  // Sign reminder tracking. `remindersSent` is the scheduler's own counter —
+  // it gates `signReminderMaxCount` and is deliberately NOT bumped by manual
+  // resends, so a person nudging someone by hand can't exhaust the automated
+  // quota. For the human-readable log of when nudges actually went out, see
+  // `reminderHistory`.
   remindersSent  Int       @default(0)
   lastReminderAt DateTime?
+
+  reminderHistory RecipientReminder[]
 
   @@unique([documentId, email])
   @@unique([templateId, email])
   @@index([documentId])
   @@index([templateId])
   @@index([token])
+}
+
+/// How a reminder came to be sent.
+enum ReminderKind {
+  /// The scheduled sweep (`sendPendingReminders`). These rows stay in step with
+  /// `Recipient.remindersSent`, which is what makes the "N sends have no
+  /// recorded time" figure computable rather than guessed.
+  AUTOMATIC
+  /// Someone pressed "Send reminder" (`resendDocument`).
+  MANUAL
+}
+
+/// One row per reminder email that was actually handed to the mailer.
+///
+/// Before this table the two reminder paths recorded themselves in different
+/// places and neither kept per-send times: the sweep incremented a counter and
+/// overwrote a single `lastReminderAt`, while a manual resend wrote only a
+/// `DocumentAuditLog` row. Sends that predate this table therefore cannot be
+/// recovered beyond the most recent one per recipient, and the UI says so
+/// rather than inventing timestamps.
+model RecipientReminder {
+  id           String       @id @default(cuid())
+  recipientId  Int
+  documentId   Int
+  sentAt       DateTime     @default(now())
+  kind         ReminderKind
+  /// Who pressed the button. Null for the scheduled sweep, and null once the
+  /// user is deleted — the send still happened.
+  sentByUserId Int?
+
+  recipient Recipient @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+  sentBy    User?     @relation("UserSentReminders", fields: [sentByUserId], references: [id], onDelete: SetNull)
+
+  @@index([recipientId, sentAt])
+  @@index([documentId])
 }
 
 enum FieldType {
@@ -626,6 +786,10 @@ model Signature {
   typedSignature         String?
   signaturePositionX     Decimal?
   signaturePositionY     Decimal?
+  /// Fraction of the field the signature is drawn at, chosen by the signer.
+  /// Null for signatures made before the size control existed — those keep the
+  /// original "fit the field, never enlarge" behaviour.
+  signatureFill          Decimal?
 
   recipient Recipient @relation(fields: [recipientId], references: [id], onDelete: Cascade)
   field     Field     @relation(fields: [fieldId], references: [id], onDelete: Cascade)
@@ -712,14 +876,14 @@ model Team {
   organization   Organization? @relation("OrgTeams", fields: [organizationId], references: [id])
 
   // DMS relations
-  dmsLocations       DmsLocation[]
-  dmsDocumentTypes   DmsDocumentType[]
-  dmsClassifications DmsClassification[]
-  dmsTags            DmsTag[]
-  dmsDocuments            DmsDocument[]
-  dmsFilingRules          DmsFilingRule[]
-  dmsComplianceTemplates  DmsComplianceTemplate[]
-  dmsAutoFilingSettings   DmsAutoFilingSettings[]
+  dmsLocations           DmsLocation[]
+  dmsDocumentTypes       DmsDocumentType[]
+  dmsClassifications     DmsClassification[]
+  dmsTags                DmsTag[]
+  dmsDocuments           DmsDocument[]
+  dmsFilingRules         DmsFilingRule[]
+  dmsComplianceTemplates DmsComplianceTemplate[]
+  dmsAutoFilingSettings  DmsAutoFilingSettings[]
 }
 
 model TeamPending {
@@ -976,7 +1140,7 @@ enum DmsRetrievalStatus {
 // ── Filing Structure ──
 
 model DmsLocation {
-  id          String   @id @default(cuid())
+  id          String  @id @default(cuid())
   name        String
   address     String?
   description String?
@@ -998,7 +1162,7 @@ model DmsLocation {
 }
 
 model DmsCabinet {
-  id          String @id @default(cuid())
+  id          String  @id @default(cuid())
   name        String
   description String?
 
@@ -1043,7 +1207,7 @@ model DmsBin {
 // ── Document Types & Classification ──
 
 model DmsDocumentType {
-  id             String @id @default(cuid())
+  id             String  @id @default(cuid())
   name           String
   description    String?
   /// [DmsMetadataSchema]
@@ -1104,29 +1268,29 @@ model DmsTag {
 // ── Core Document ──
 
 model DmsDocument {
-  id              String              @id @default(cuid())
-  title           String
-  description     String?
-  referenceNumber String?             @unique
-  fileUrl         String
-  fileName        String
-  fileType        String
-  fileSize        Int
-  ocrText         String?
-  ocrProcessed    Boolean             @default(false)
-  status          DmsDocumentStatus   @default(ACTIVE)
-  format          DmsDocumentFormat   @default(DIGITAL)
-  confidentiality DmsConfidentiality  @default(INTERNAL)
-  disposalStatus  DmsDisposalStatus   @default(NOT_DUE)
-  disposalDate    DateTime?
+  id                   String             @id @default(cuid())
+  title                String
+  description          String?
+  referenceNumber      String?            @unique
+  fileUrl              String
+  fileName             String
+  fileType             String
+  fileSize             Int
+  ocrText              String?
+  ocrProcessed         Boolean            @default(false)
+  status               DmsDocumentStatus  @default(ACTIVE)
+  format               DmsDocumentFormat  @default(DIGITAL)
+  confidentiality      DmsConfidentiality @default(INTERNAL)
+  disposalStatus       DmsDisposalStatus  @default(NOT_DUE)
+  disposalDate         DateTime?
   disposalApprovedById Int?
-  disposalNotes   String?
-  physicalLocation String?
-  labelPrinted    Boolean             @default(false)
+  disposalNotes        String?
+  physicalLocation     String?
+  labelPrinted         Boolean            @default(false)
   /// [DmsDocumentMetadata]
-  metadata        Json?
-  retentionDate   DateTime?
-  expiryDate      DateTime?
+  metadata             Json?
+  retentionDate        DateTime?
+  expiryDate           DateTime?
 
   // Filing location
   binId String?
@@ -1134,7 +1298,7 @@ model DmsDocument {
 
   // Classification
   documentTypeId   String?
-  documentType     DmsDocumentType? @relation(fields: [documentTypeId], references: [id])
+  documentType     DmsDocumentType?   @relation(fields: [documentTypeId], references: [id])
   classificationId String?
   classification   DmsClassification? @relation(fields: [classificationId], references: [id])
 
@@ -1160,18 +1324,18 @@ model DmsDocument {
   organization   Organization? @relation("OrgDmsDocuments", fields: [organizationId], references: [id])
 
   // Relations
-  tags             DmsDocumentTag[]
-  recycleBinItem   DmsRecycleBinItem?
-  versions         DmsVersion[]
+  tags              DmsDocumentTag[]
+  recycleBinItem    DmsRecycleBinItem?
+  versions          DmsVersion[]
   retrievalRequests DmsRetrievalRequest[]
-  auditLogs        DmsAuditLog[]
-  comments         DmsComment[]
-  workflows        DmsWorkflow[]
-  permissions      DmsPermission[]
-  linksAsSource    DmsDocumentLink[] @relation("DmsLinkSource")
-  linksAsTarget    DmsDocumentLink[] @relation("DmsLinkTarget")
-  favorites        DmsFavorite[]
-  shareLinks       DmsShareLink[]
+  auditLogs         DmsAuditLog[]
+  comments          DmsComment[]
+  workflows         DmsWorkflow[]
+  permissions       DmsPermission[]
+  linksAsSource     DmsDocumentLink[]     @relation("DmsLinkSource")
+  linksAsTarget     DmsDocumentLink[]     @relation("DmsLinkTarget")
+  favorites         DmsFavorite[]
+  shareLinks        DmsShareLink[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1181,7 +1345,7 @@ model DmsDocumentTag {
   documentId String
   document   DmsDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
   tagId      String
-  tag        DmsTag @relation(fields: [tagId], references: [id], onDelete: Cascade)
+  tag        DmsTag      @relation(fields: [tagId], references: [id], onDelete: Cascade)
 
   @@id([documentId, tagId])
 }
@@ -1189,11 +1353,11 @@ model DmsDocumentTag {
 // ── Versioning ──
 
 model DmsVersion {
-  id      String @id @default(cuid())
-  version Int
-  fileUrl String
+  id       String  @id @default(cuid())
+  version  Int
+  fileUrl  String
   fileSize Int
-  notes   String?
+  notes    String?
 
   documentId String
   document   DmsDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
@@ -1207,8 +1371,8 @@ model DmsVersion {
 // ── Retrieval Requests ──
 
 model DmsRetrievalRequest {
-  id     String              @id @default(cuid())
-  status DmsRetrievalStatus  @default(PENDING)
+  id     String             @id @default(cuid())
+  status DmsRetrievalStatus @default(PENDING)
   notes  String?
   reason String?
 
@@ -1236,10 +1400,10 @@ model DmsFilingRule {
   active Boolean @default(true)
 
   /// [DmsFilingCondition]
-  condition Json
+  condition        Json
   // Destination
-  binId          String?
-  documentTypeId String?
+  binId            String?
+  documentTypeId   String?
   classificationId String?
 
   teamId Int?
@@ -1258,9 +1422,9 @@ model DmsFilingRule {
 // ── Audit Log ──
 
 model DmsAuditLog {
-  id     String @id @default(cuid())
-  action String
-  details String?
+  id        String  @id @default(cuid())
+  action    String
+  details   String?
   ipAddress String?
 
   documentId String
@@ -1327,12 +1491,12 @@ model DmsWorkflow {
 }
 
 model DmsWorkflowStep {
-  id       String                @id @default(cuid())
-  step     Int
-  action   String                @default("APPROVE")
-  status   DmsWorkflowStepStatus @default(PENDING)
-  notes    String?
-  dueDate  DateTime?
+  id      String                @id @default(cuid())
+  step    Int
+  action  String                @default("APPROVE")
+  status  DmsWorkflowStepStatus @default(PENDING)
+  notes   String?
+  dueDate DateTime?
 
   workflowId String
   workflow   DmsWorkflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
@@ -1361,9 +1525,9 @@ model DmsPermission {
 
   // Can be scoped to location, document, or classification
   locationId       String?
-  location         DmsLocation? @relation(fields: [locationId], references: [id], onDelete: Cascade)
+  location         DmsLocation?       @relation(fields: [locationId], references: [id], onDelete: Cascade)
   documentId       String?
-  document         DmsDocument? @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  document         DmsDocument?       @relation(fields: [documentId], references: [id], onDelete: Cascade)
   classificationId String?
   classification   DmsClassification? @relation(fields: [classificationId], references: [id], onDelete: Cascade)
 
@@ -1418,13 +1582,13 @@ model DmsFavorite {
 // ── Secure Share Links ──
 
 model DmsShareLink {
-  id        String   @id @default(cuid())
-  token     String   @unique @default(cuid())
+  id        String    @id @default(cuid())
+  token     String    @unique @default(cuid())
   password  String?
   expiresAt DateTime?
   maxViews  Int?
-  viewCount Int      @default(0)
-  active    Boolean  @default(true)
+  viewCount Int       @default(0)
+  active    Boolean   @default(true)
 
   documentId String
   document   DmsDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
@@ -1438,13 +1602,13 @@ model DmsShareLink {
 // ── Compliance Templates ──
 
 model DmsComplianceTemplate {
-  id              String @id @default(cuid())
-  name            String
-  description     String?
-  industry        String
-  retentionYears  Int
-  disposalAction  String @default("ARCHIVE")
-  legalBasis      String?
+  id             String  @id @default(cuid())
+  name           String
+  description    String?
+  industry       String
+  retentionYears Int
+  disposalAction String  @default("ARCHIVE")
+  legalBasis     String?
 
   teamId Int?
   team   Team? @relation(fields: [teamId], references: [id], onDelete: Cascade)
@@ -1468,8 +1632,8 @@ model DmsAutoFilingSettings {
   confidentiality  DmsConfidentiality @default(INTERNAL)
   autoOcr          Boolean            @default(true)
 
-  userId Int    @unique
-  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId Int  @unique
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   teamId Int?
   team   Team? @relation(fields: [teamId], references: [id], onDelete: Cascade)
@@ -1506,41 +1670,94 @@ enum DmsPermissionAction {
 }
 
 model Organization {
-  id     Int    @id @default(autoincrement())
-  name   String
-  slug   String @unique
-  domain String? @unique
+  id      Int     @id @default(autoincrement())
+  name    String
+  slug    String  @unique
+  domain  String? @unique
   logoUrl String?
 
   // Branding
-  brandingLogo              String?  // URL or base64
-  brandingPrimaryColor      String?  // hex e.g. #7c5cfc
-  brandingAccentColor       String?  // hex e.g. #f59e0b
-  brandingSidebarBg         String?  // hex e.g. #0d0d10
-  brandingSidebarTextColor  String?  // hex e.g. #f4f2ff
-  brandingNavActiveColor   String?  // hex for active nav item
-  brandingButtonColor       String?  // hex e.g. #7c5cfc
-  brandingButtonHoverColor  String?  // hex e.g. #6a4af0
-  brandingButtonTextColor   String?  // hex e.g. #ffffff
+  brandingLogo             String? // URL or base64
+  brandingPrimaryColor     String? // hex e.g. #7c5cfc
+  brandingAccentColor      String? // hex e.g. #f59e0b
+  brandingSidebarBg        String? // hex e.g. #0d0d10
+  brandingSidebarTextColor String? // hex e.g. #f4f2ff
+  brandingNavActiveColor   String? // hex for active nav item
+  brandingButtonColor      String? // hex e.g. #7c5cfc
+  brandingButtonHoverColor String? // hex e.g. #6a4af0
+  brandingButtonTextColor  String? // hex e.g. #ffffff
 
   // OCR / BMS ML Settings
-  ocrApiUrl            String?  // e.g. http://bms-ml:8080/api/v1
-  ocrApiKey            String?  // API key or JWT token
-  ocrApiUsername       String?  // For JWT auth: username
-  ocrApiPassword       String?  // For JWT auth: password
-  ocrDefaultTemplateId Int?     // Default extraction template ID
-  ocrAutoProcess       Boolean  @default(false) // Auto-OCR on upload
-  ocrDefaultEngine     String?  // auto, doctr, easyocr, tesseract, pymupdf
+  ocrApiUrl            String? // e.g. http://bms-ml:8080/api/v1
+  ocrApiKey            String? // API key or JWT token
+  ocrApiUsername       String? // For JWT auth: username
+  ocrApiPassword       String? // For JWT auth: password
+  ocrDefaultTemplateId Int? // Default extraction template ID
+  ocrAutoProcess       Boolean @default(false) // Auto-OCR on upload
+  ocrDefaultEngine     String? // auto, doctr, easyocr, tesseract, pymupdf
+
+  // SLA — turnaround targets for Signature Inbox items, measured from the
+  // moment the email arrives. Two clocks: INTERNAL (received → sent for
+  // signature, what this org controls) and END-TO-END (received → fully
+  // signed, which also depends on the signer).
+  slaEnabled              Boolean  @default(false)
+  /// IANA zone the working day is expressed in, e.g. "America/Jamaica".
+  slaTimezone             String?
+  /// ISO weekdays that count as working days: 1 = Monday … 7 = Sunday.
+  slaWorkingDays          Int[]    @default([1, 2, 3, 4, 5])
+  /// Local "HH:mm" bounds of the working day. Outside these the clock pauses.
+  slaWorkdayStart         String?
+  slaWorkdayEnd           String?
+  /// "yyyy-MM-dd" dates treated as non-working regardless of weekday.
+  slaHolidays             String[] @default([])
+  /// Fallbacks in business hours, used when a vendor sets no target of its own.
+  slaDefaultInternalHours Int?
+  slaDefaultEndToEndHours Int?
+  /// Sent for signature → fully signed. The signer's half, measured on its own:
+  /// the internal clock stops at the send, so without this an invoice waiting a
+  /// fortnight on a signature is tracked by nothing.
+  slaDefaultSigningHours  Int?
+
+  // Spend meter — shown to an org member signing a vendor's invoice, so the
+  // decision to approve is made against what the organization has already spent
+  // with that vendor rather than in isolation.
+  //
+  // Deliberately a single org-wide choice rather than a per-report one. A saved
+  // ReportView also names a budget field, but a view can be renamed, edited or
+  // deleted by anyone, and the meter on a signing page must not change meaning
+  // because someone was tuning a report.
+  spendMeterEnabled Boolean @default(false)
+  /// Key of the NUMBER MetadataFieldDefinition (category "vendor") holding the
+  /// limit. Null means the feature is configured but has nothing to measure
+  /// against, which reads the same as off.
+  spendMeterField   String?
+  /// How far back the actual spend is summed. The limit itself carries no period
+  /// — it is one figure on the vendor record — so this is what gives the
+  /// percentage a meaning, and the meter states it on screen.
+  spendMeterDays    Int     @default(90)
 
   // Stripe billing
-  stripeCustomerId     String? @unique
-  stripeSubscriptionId String? @unique
-  stripeSeatPriceId    String?
-  stripeDmsPriceId     String?
-  seatCount            Int     @default(0)
-  billingStatus        String  @default("inactive") // inactive, active, past_due
+  stripeCustomerId                String?   @unique
+  stripeSubscriptionId            String?   @unique
+  stripeSeatPriceId               String?
+  stripeDmsPriceId                String?
+  seatCount                       Int       @default(0)
+  billingStatus                   String    @default("inactive") // inactive, active, past_due
+  periodEnd                       DateTime?
+  // Tracks the `periodEnd` a renewal reminder was already sent for, so the
+  // scheduled reminder job doesn't re-send until the subscription renews.
+  renewalReminderSentForPeriodEnd DateTime?
 
   defaultConfidentiality DmsConfidentiality @default(INTERNAL)
+
+  /// Whether to append the Final Audit Report page to sealed documents.
+  ///
+  /// Applied at SEAL time, so changing it only affects documents completed
+  /// afterwards — already-sealed PDFs keep whatever they were sealed with.
+  /// A team-level `TeamGlobalSettings.includeSigningCertificate` takes
+  /// precedence for documents that belong to a team; see
+  /// `shouldIncludeSigningCertificate`.
+  includeSigningCertificate Boolean @default(true)
 
   // Security: enforce single concurrent session per user (license/security)
   enforceSingleSession Boolean @default(false)
@@ -1560,11 +1777,11 @@ model Organization {
   // these credentials instead of the global env-based config. Office 365
   // and Google Workspace both speak OIDC so this works for any provider with
   // a valid well-known discovery URL.
-  oidcEnabled         Boolean @default(false)
-  oidcClientId        String?
-  oidcClientSecret    String?
-  oidcWellKnownUrl    String?
-  oidcProviderLabel   String? // display name on the SSO button (e.g. "Sign in with Acme SSO")
+  oidcEnabled       Boolean @default(false)
+  oidcClientId      String?
+  oidcClientSecret  String?
+  oidcWellKnownUrl  String?
+  oidcProviderLabel String? // display name on the SSO button (e.g. "Sign in with Acme SSO")
 
   // When true, users matching the org's allowedEmailDomains cannot self-signup
   // via the public signup page; they must be invited or use SSO.
@@ -1585,30 +1802,62 @@ model Organization {
   workhubMailboxId String? /// Optional mailbox override (?mailboxId=).
   workhubApiBase   String? /// Optional per-org WorkHub API base override.
 
+  // Realtime inbound mail. WorkHub pushes `email.mail-received` through Svix
+  // instead of HubSign polling on a timer. The watch id is WorkHub's; the secret
+  // is Svix's, copied out of their portal by an admin — there is no API that
+  // hands it to us.
+  //
+  // The webhook is only a wake-up signal: the handler calls the same poller the
+  // timer does, so dedup, attachments and OCR dispatch all stay on one path.
+  workhubWebhookId     String? /// WorkHub watch id, from POST /v1/email/webhooks.
+  workhubWebhookSecret String? /// Svix signing secret (whsec_…) for verifying deliveries.
+
+  // Per-org WorkHub AI credential. A `whk_` key carrying the `ai.invoke` scope,
+  // used for every AI call this org makes (Aubrey, workflow generation, DMS
+  // chat, AI stamps). Separate from `workhubApiKey` above, which is mailbox-only
+  // — WorkHub scopes them independently, and one key per org is what gives them
+  // per-org usage attribution. Configured from the AI Credits screen, never from
+  // the environment.
+  workhubAiApiKey String?
+
+  /// Inbound filtering, to stop the inbox re-ingesting mail the platform itself
+  /// produced. A completed document is emailed to every recipient WITH the
+  /// signed PDF attached, so any document sent to this org's own inbox address
+  /// comes straight back as a new "invoice" — and OCR + workflows fire again.
+  ///
+  /// Self-sent and self-addressed mail is refused unconditionally in code; these
+  /// are the additional, org-configurable rules. Matched case-insensitively as
+  /// substrings, so "no-reply@" or "Signing Complete" both work.
+  inboxBlockedSenders  String[] @default([])
+  inboxBlockedSubjects String[] @default([])
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  members            OrganizationMember[]
-  teams              Team[]               @relation("OrgTeams")
-  dmsLocations       DmsLocation[]        @relation("OrgDmsLocations")
-  dmsDocumentTypes   DmsDocumentType[]    @relation("OrgDmsDocTypes")
-  dmsClassifications DmsClassification[]  @relation("OrgDmsClassifications")
-  dmsTags            DmsTag[]             @relation("OrgDmsTags")
-  dmsDocuments       DmsDocument[]        @relation("OrgDmsDocuments")
-  dmsFilingRules     DmsFilingRule[]      @relation("OrgDmsFilingRules")
+  members                OrganizationMember[]
+  teams                  Team[]                  @relation("OrgTeams")
+  dmsLocations           DmsLocation[]           @relation("OrgDmsLocations")
+  dmsDocumentTypes       DmsDocumentType[]       @relation("OrgDmsDocTypes")
+  dmsClassifications     DmsClassification[]     @relation("OrgDmsClassifications")
+  dmsTags                DmsTag[]                @relation("OrgDmsTags")
+  dmsDocuments           DmsDocument[]           @relation("OrgDmsDocuments")
+  dmsFilingRules         DmsFilingRule[]         @relation("OrgDmsFilingRules")
   dmsComplianceTemplates DmsComplianceTemplate[] @relation("OrgDmsCompliance")
-  recycleBin         DmsRecycleBinItem[]
-  savedSearches      DmsSavedSearch[]
-  aiConversations    DmsAiConversation[]
-  aiUsage            DmsAiUsage[]
-  seatPlans          OrgSeatPlan[]
-  stamps             Stamp[]
-  workflows          Workflow[]           @relation("OrgWorkflows")
+  recycleBin             DmsRecycleBinItem[]
+  savedSearches          DmsSavedSearch[]
+  aiConversations        DmsAiConversation[]
+  aiUsage                DmsAiUsage[]
+  seatPlans              OrgSeatPlan[]
+  stamps                 Stamp[]
+  workflows              Workflow[]              @relation("OrgWorkflows")
+  documents              Document[]              @relation("OrgDocuments")
+  emailTemplates         EmailTemplate[]         @relation("OrgEmailTemplates")
+  businessRules          BusinessRule[]          @relation("OrgBusinessRules")
+  exportTemplates        ExportTemplate[]        @relation("OrgExportTemplates")
 }
 
 enum OrgSeatTier {
-  STARTER
-  PRO
+  BUSINESS
   ENTERPRISE
 }
 
@@ -1617,24 +1866,59 @@ model OrgSeatPlan {
   tier OrgSeatTier
 
   // Limits for this seat
-  documentsPerMonth Int     @default(20)
-  recipientsPerMonth Int    @default(50)
-  directTemplates   Int     @default(5)
-  dmsEnabled        Boolean @default(false)
+  documentsPerMonth  Int     @default(20)
+  recipientsPerMonth Int     @default(50)
+  directTemplates    Int     @default(5)
+  dmsEnabled         Boolean @default(false)
+  // How many +100-doc volume blocks purchased (Business tier only).
+  docBlockQuantity   Int     @default(0)
 
   // How many seats purchased at this tier
-  quantity  Int @default(1)
+  quantity Int @default(1)
   // How many are currently assigned
-  assigned  Int @default(0)
+  assigned Int @default(0)
+
+  // "month" | "year" — chosen once at first purchase, locked thereafter
+  // (a single Stripe subscription can't mix billing intervals).
+  billingInterval String @default("month")
 
   // Stripe
   stripePriceId String?
+
+  // License-key activation (WorkHub-minted). `source` distinguishes a normal
+  // Stripe-billed plan from a trial granted by a license key; `expiresAt` is
+  // the grant's end (the limits resolver fails closed to Free after a grace
+  // window). Null expiresAt = a normal Stripe plan.
+  source    String    @default("stripe") // "stripe" | "license_key"
+  expiresAt DateTime?
 
   organizationId Int
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+}
+
+// Local ledger of redeemed WorkHub license keys. WorkHub enforces GLOBAL
+// single-use (its own ledger); this is HubSign's local audit + idempotency +
+// the source of the "trial active until <date>" UI and the expiry sweep.
+model LicenseKeyRedemption {
+  id               String   @id @default(cuid())
+  jti              String   @unique // WorkHub key id
+  grantType        String // 'org' | 'individual'
+  subject          String // org id (as string) or user email
+  tier             String
+  addons           String[] @default([])
+  seats            Int?
+  days             Int
+  redeemedAt       DateTime @default(now())
+  expiresAt        DateTime
+  organizationId   Int?
+  userId           Int?
+  redeemedByUserId Int?
+
+  @@index([organizationId])
+  @@index([userId])
 }
 
 model OrganizationMember {
@@ -1686,7 +1970,7 @@ model DmsOrgPermission {
 model DmsRecycleBinItem {
   id String @id @default(cuid())
 
-  documentId String   @unique
+  documentId String      @unique
   document   DmsDocument @relation(fields: [documentId], references: [id])
 
   deletedById Int
@@ -1721,7 +2005,7 @@ model DmsSavedSearch {
 // ═══════════════════════════════════════════════════════════
 
 model DmsAiConversation {
-  id    String @id @default(cuid())
+  id    String  @id @default(cuid())
   title String?
 
   userId Int
@@ -1737,12 +2021,12 @@ model DmsAiConversation {
 }
 
 model DmsAiMessage {
-  id   String @id @default(cuid())
-  role String // user, assistant, system
+  id      String @id @default(cuid())
+  role    String // user, assistant, system
   content String @db.Text
-  
+
   // Token usage
-  promptTokens    Int @default(0)
+  promptTokens     Int @default(0)
   completionTokens Int @default(0)
 
   conversationId String
@@ -1755,8 +2039,8 @@ model DmsAiUsage {
   id    String @id @default(cuid())
   month String // YYYY-MM format
 
-  totalQueries      Int @default(0)
-  totalPromptTokens Int @default(0)
+  totalQueries          Int @default(0)
+  totalPromptTokens     Int @default(0)
   totalCompletionTokens Int @default(0)
 
   userId Int
@@ -1771,23 +2055,56 @@ model DmsAiUsage {
   @@unique([userId, month])
 }
 
+// ═══════════════════════════════════════════════════════════
+// AUBREY AI — WORKHUB CREDITS
+// ═══════════════════════════════════════════════════════════
+
+// Per-org shared pool of purchased Aubrey AI credits (1 credit = 1 message).
+// The monthly free allotment is tracked separately, per-user, in
+// DmsAiUsage.totalQueries; this table holds only the topped-up pool that all
+// members draw from once the monthly free allotment is exhausted.
+model AiCreditBalance {
+  id             String @id @default(cuid())
+  organizationId Int    @unique
+  balance        Int    @default(0) // purchased credits remaining
+  totalPurchased Int    @default(0) // lifetime purchased (for display)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// Local ledger of redeemed WorkHub AI-credit keys — audit + idempotency,
+// mirroring LicenseKeyRedemption. WorkHub enforces GLOBAL single-use; the
+// @unique jti makes local re-application a no-op.
+model AiCreditRedemption {
+  id               String   @id @default(cuid())
+  jti              String   @unique // WorkHub key id
+  subject          String // org id (as string)
+  credits          Int
+  redeemedAt       DateTime @default(now())
+  organizationId   Int?
+  redeemedByUserId Int?
+
+  @@index([organizationId])
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Firebase Cloud Messaging (FCM) push notifications
 // ─────────────────────────────────────────────────────────────────────────────
 
 model PushDeviceToken {
-  id        String   @id @default(cuid())
-  userId    Int
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id         String   @id @default(cuid())
+  userId     Int
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   // The FCM registration token issued to this device by the Firebase SDK.
-  token     String   @unique
+  token      String   @unique
   // Optional context: "web", "ios", "android"
-  platform  String?
+  platform   String?
   // Optional human-readable identifier (browser name, device model)
-  label     String?
-  createdAt DateTime @default(now())
+  label      String?
+  createdAt  DateTime @default(now())
   lastUsedAt DateTime @default(now())
+
   @@index([userId])
 }
 
@@ -1796,13 +2113,13 @@ model PushNotificationPreference {
   userId Int    @unique
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  documentSentToYou      Boolean @default(true)
-  documentSigned         Boolean @default(true)
-  documentCompleted      Boolean @default(true)
-  documentRejected       Boolean @default(true)
-  reminderReceived       Boolean @default(true)
+  documentSentToYou Boolean @default(true)
+  documentSigned    Boolean @default(true)
+  documentCompleted Boolean @default(true)
+  documentRejected  Boolean @default(true)
+  reminderReceived  Boolean @default(true)
+  inboxItemReceived Boolean @default(true)
 }
-
 
 // Premium per-user / per-team reusable stamps. Three construction kinds:
 // - UPLOADED: user uploaded a PNG/JPG/SVG; we store the asset key in
@@ -1861,6 +2178,71 @@ model DocumentStampPlacement {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// PDF markup (annotations)
+//
+// Markup anyone who can open a document may lay over its pages — highlights
+// and text notes. Like stamps, these are drawn onto the PDF with pdf-lib at
+// seal time (see embed-annotations-on-pdf.ts) rather than written as native PDF
+// annotation objects: the seal pipeline already runs `flattenAnnotations` to
+// strip editable annotation layers before signing, so anything left as a real
+// annotation would be destroyed on its way into the signed record.
+//
+// Deliberately NO freehand pen tool. A hand-drawn stroke on a signing page is
+// indistinguishable from a signature to anyone reading the finished document,
+// while carrying none of a signature's authentication or audit trail. Marks
+// that can be mistaken for assent do not belong in the markup layer.
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum DocumentAnnotationType {
+  HIGHLIGHT
+  NOTE
+}
+
+model DocumentAnnotation {
+  id         String                 @id @default(cuid())
+  documentId Int
+  pageIndex  Int
+  type       DocumentAnnotationType
+
+  /// Geometry is a percentage of the page box (0-100) with the origin at the
+  /// TOP-LEFT, matching Field and DocumentStampPlacement. Storing percentages
+  /// rather than points is what makes markup survive zoom and re-render on the
+  /// client; the seal path converts to PDF user space (origin lower-left).
+  x      Float
+  y      Float
+  width  Float
+  height Float
+
+  /// Note body. Only set for NOTE.
+  text String?
+
+  color    String @default("#FACC15")
+  opacity  Float  @default(0.4)
+  /// Note text size as a percentage of page height. Null for highlights.
+  fontSize Float?
+
+  /// Who drew it. A signed-in viewer sets `createdByUserId`; someone working
+  /// from a signing link sets `createdByRecipientId`. `createdByName` is the
+  /// denormalized display name so the overlay can attribute markup without
+  /// exposing user rows over the public signing endpoint.
+  createdByUserId      Int?
+  createdByRecipientId Int?
+  createdByName        String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  document           Document   @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  createdByUser      User?      @relation(fields: [createdByUserId], references: [id], onDelete: SetNull)
+  createdByRecipient Recipient? @relation(fields: [createdByRecipientId], references: [id], onDelete: SetNull)
+
+  @@index([documentId])
+  @@index([documentId, pageIndex])
+  @@index([createdByUserId])
+  @@index([createdByRecipientId])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Generic Workflow Manager (org-scoped)
 //
 // A Workflow is a JSON-defined automation: a `trigger` (what starts it) plus a
@@ -1894,11 +2276,11 @@ enum WorkflowRunStepStatus {
 }
 
 model Workflow {
-  id             String              @id @default(cuid())
+  id             String  @id @default(cuid())
   organizationId Int
   name           String
   description    String?
-  enabled        Boolean             @default(false)
+  enabled        Boolean @default(false)
 
   triggerType  WorkflowTriggerType @default(EVENT)
   triggerEvent String? /// Event key when triggerType=EVENT, e.g. "DOCUMENT_COMPLETED" or "DMS_DOCUMENT_FILED".
@@ -2183,8 +2565,8 @@ model ApprovalRoleMapping {
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
 
-  @@index([organizationId])
   @@unique([organizationId, roleType, roleKey, approvalLevel])
+  @@index([organizationId])
 }
 
 model ApprovalValidationRule {
@@ -2262,6 +2644,10 @@ enum InboxItemStatus {
   READY
   SENT_FOR_SIGNATURE
   COMPLETED
+  /// Terminal, distinct from COMPLETED: every recipient finished but the
+  /// document was refused. Mapping a rejection onto COMPLETED would report a
+  /// refused invoice as signed.
+  REJECTED
   ARCHIVED
 }
 
@@ -2287,14 +2673,483 @@ model SignatureInboxItem {
   extractedData Json? /// Flattened field_name → value map from BMS ML.
   ocrMeta       Json? /// Full OCR metadata (confidences, field_extractions, etc.).
 
-  error     String?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  // Duplicate detection, resolved when OCR lands and again after any correction
+  // to the fields it reads. Stored rather than computed on read so the queue can
+  // colour a duplicate without re-scanning every other item on every page load.
+  duplicateOfId      String? /// The earlier copy this one repeats. Null = not a duplicate.
+  duplicateMatchedOn String? /// "invoice-number" (conclusive) or "date-and-amount".
+  duplicateCount     Int       @default(0) /// How many earlier copies matched.
+  duplicateCheckedAt DateTime? /// Null means never checked — which is not the same as checked and clean.
 
-  document Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  error       String?
+  createdAt   DateTime  @default(now())
+  receivedAt  DateTime? /// True mailbox arrival time from the mail server. Null when upstream gave no date; SLA clocks fall back to createdAt (the ingest instant), which diverges from arrival whenever polling has been down.
+  updatedAt   DateTime  @updatedAt
+  viewedAt    DateTime? /// Set when a user first opens the item. Null = unread (Outlook-style, shared across the org).
+  emailReadAt DateTime? /// Set once WorkHub has confirmed the source message marked read. Makes the call idempotent across its several triggers (import, first open, SLA breach).
+
+  document   Document         @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  fieldEdits InboxFieldEdit[]
+
+  /// A real relation rather than a loose id, so deleting the original cannot
+  /// leave a copy pointing at a row that no longer exists — the pointer clears
+  /// and the copy stops claiming to duplicate something.
+  duplicateOf SignatureInboxItem?  @relation("InboxItemDuplicate", fields: [duplicateOfId], references: [id], onDelete: SetNull)
+  duplicates  SignatureInboxItem[] @relation("InboxItemDuplicate")
 
   @@index([organizationId])
   @@index([organizationId, status])
   @@index([createdAt])
   @@index([externalMessageId])
+  @@index([duplicateOfId])
+}
+
+/// A saved column layout for the export builder, scoped to one organization and
+/// one dataset (a key in the export dataset registry, e.g. "signature-inbox").
+///
+/// `config` holds the builder's whole state — the ordered column list with any
+/// renames, the joined reference tables, and the filters — and is validated by
+/// ZExportConfigSchema on the way in. It is stored as JSON rather than
+/// normalized into rows because the shape belongs to the dataset definition,
+/// which lives in code and changes with it; a column that no longer exists is
+/// dropped at run time with a warning instead of failing the export.
+model ExportTemplate {
+  id             String  @id @default(cuid())
+  organizationId Int
+  datasetId      String
+  name           String
+  description    String?
+  config         Json /// [ExportTemplateConfig]
+  createdById    Int?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  organization Organization @relation("OrgExportTemplates", fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy    User?        @relation("UserCreatedExportTemplates", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@unique([organizationId, datasetId, name])
+  @@index([organizationId, datasetId])
+}
+
+/// Org-scoped lookup directory (e.g. vendor name → email) that workflows resolve
+/// at runtime via the LOOKUP_METADATA action — e.g. find a vendor's email from
+/// the OCR'd vendor name, then notify them.
+model MetadataRecord {
+  id             String   @id @default(cuid())
+  organizationId Int
+  category       String /// Grouping, e.g. "vendor".
+  key            String /// Normalized lookup key (lowercased + trimmed), e.g. the vendor name.
+  label          String? /// Original display value (un-normalized).
+  email          String? /// Primary email used for notifications.
+  data           Json? /// Arbitrary extra fields (phone, account number, …).
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@unique([organizationId, category, key])
+  @@index([organizationId, category])
+}
+
+/// A saved invoice report: a named configuration of measure, grouping, window and
+/// filters.
+///
+/// Org-scoped and shared, matching how the rest of this product works — the
+/// signature inbox is a shared queue, not a per-user mailbox, and a report worth
+/// saving is worth the team seeing. `config` is validated by ZReportConfigSchema
+/// on the way in and on the way out, so a config written by an older version
+/// either parses or is rejected rather than half-read.
+model ReportView {
+  id              String   @id @default(cuid())
+  organizationId  Int
+  name            String
+  config          Json
+  /// Who saved it, for provenance. Kept if that user is later removed.
+  createdByUserId Int?
+  order           Int      @default(0)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([organizationId, name])
+  @@index([organizationId])
+}
+
+/// What kind of value an organization-defined metadata field holds.
+enum MetadataFieldType {
+  TEXT
+  NUMBER
+  DATE
+  BOOLEAN
+  SELECT
+}
+
+/// An organization-defined field on a metadata record.
+///
+/// The values live in `MetadataRecord.data` alongside the built-in keys — this
+/// table only declares that a field exists, so the form can render it, the table
+/// can show it and the CSV can carry it. `key` is derived from `label` and is
+/// what workflow templates reference (`{{vars.vendor.glAccount}}`), so it is
+/// fixed once created; renaming the label leaves the key alone.
+model MetadataFieldDefinition {
+  id             String            @id @default(cuid())
+  organizationId Int
+  category       String /// Which category the field applies to, e.g. "vendor".
+  key            String /// Storage key inside MetadataRecord.data.
+  label          String /// Shown on the form and used as the CSV column header.
+  type           MetadataFieldType @default(TEXT)
+  options        String[] /// Allowed values for SELECT; empty for other types.
+  helpText       String?
+  required       Boolean           @default(false)
+  order          Int               @default(0)
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+
+  @@unique([organizationId, category, key])
+  @@index([organizationId, category])
+}
+
+/// Where a business rule is enforced. Each value has exactly one call site.
+enum BusinessRuleGate {
+  DOCUMENT_SEND
+  DOCUMENT_SIGN
+  INBOX_READY
+}
+
+enum BusinessRuleOutcome {
+  /// Refuses the action and shows `message` to whoever attempted it.
+  BLOCK
+  /// Allows the action, records the hit. Use while tuning a rule before enforcing.
+  WARN
+}
+
+/// An org-authored condition enforced at a named point in the lifecycle.
+///
+/// Separate from `ApprovalRuleSet`/`ApprovalValidationRule` on purpose: those
+/// select an approval template and validate inside an approval step, whereas
+/// these gate an action outright. Both evaluate the same JSONLogic against the
+/// same fact registry — one language, different bindings and outcomes.
+model BusinessRule {
+  id             String           @id @default(cuid())
+  organizationId Int
+  gate           BusinessRuleGate
+  entityType     String           @default("Document")
+
+  name        String
+  description String?
+
+  /// JSONLogic evaluated against the fact registry's context.
+  /// TRUE means the rule FIRES and its outcome applies — so conditions are
+  /// written as the violation ("PO is missing"), not the requirement.
+  conditionConfig Json
+
+  outcome BusinessRuleOutcome @default(BLOCK)
+  /// Shown verbatim to the user when the rule fires, so it must explain the fix.
+  message String
+
+  /// Lower runs first. Only affects the order hits are reported in.
+  priority Int     @default(0)
+  isActive Boolean @default(true)
+
+  createdById Int?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  organization Organization @relation("OrgBusinessRules", fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy    User?        @relation("UserCreatedBusinessRules", fields: [createdById], references: [id], onDelete: SetNull)
+
+  overrides BusinessRuleOverrideRule[]
+
+  @@index([organizationId])
+  /// The evaluator's hot path: active rules for one org at one gate.
+  @@index([organizationId, gate, isActive])
+}
+
+enum BusinessRuleOverrideStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+/// A signer's request to be let past a blocking rule, and its outcome.
+///
+/// A BLOCK is a dead end by design — the signer cannot change the invoice, and
+/// before this there was no way forward at all: they closed the tab and the
+/// document sat unsigned with nobody in the organization aware. This is the
+/// documented way out, and it deliberately is not a bypass: nothing changes
+/// until somebody with authority approves it, and what they approved is kept.
+///
+/// Waives ONLY the rules that were blocking when it was asked for, recorded in
+/// `rules`. A rule that starts blocking later is not covered — the approver
+/// cannot sign off on something that had not happened yet.
+model BusinessRuleOverride {
+  id             String                     @id @default(cuid())
+  organizationId Int
+  documentId     Int
+  status         BusinessRuleOverrideStatus @default(PENDING)
+
+  /// Why the signer says it should be waived. Shown to the approver.
+  reason String?
+
+  /// The block text as it read when requested, kept verbatim.
+  ///
+  /// Denormalised on purpose: rules get reworded and deleted, and an approval
+  /// record that can silently change meaning afterwards is not an audit trail.
+  blockedReason String
+
+  /// Which recipient asked. Null if the row outlives the recipient.
+  requestedByRecipientId Int?
+
+  /// The role group the signer chose to send this to, e.g. roleType
+  /// "Department" / roleKey "Finance". Labels only — the signer is an external
+  /// party and never sees who holds the role.
+  approverRoleType String?
+  approverRoleKey  String?
+
+  /// The person that role group resolved to when the request was raised.
+  ///
+  /// Resolved once and stored rather than looked up at decision time: a mapping
+  /// that changes later must not silently move a live request to somebody who was
+  /// never told about it.
+  assignedApproverId Int?
+
+  /// The approval chain handling this, when the org has a template for it.
+  /// Null means it is waiting on the document owner directly.
+  approvalRequestId String?
+
+  decidedById  Int?
+  decidedAt    DateTime?
+  /// The approver's note when declining, so the signer is told why.
+  decisionNote String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  document         Document                   @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  recipient        Recipient?                 @relation(fields: [requestedByRecipientId], references: [id], onDelete: SetNull)
+  decidedBy        User?                      @relation("UserDecidedRuleOverrides", fields: [decidedById], references: [id], onDelete: SetNull)
+  assignedApprover User?                      @relation("UserAssignedRuleOverrides", fields: [assignedApproverId], references: [id], onDelete: SetNull)
+  rules            BusinessRuleOverrideRule[]
+
+  /// The signing gate's lookup: approved waivers for one document.
+  @@index([documentId, status])
+  /// An approver's own queue.
+  @@index([assignedApproverId, status])
+  @@index([organizationId, status])
+  @@index([approvalRequestId])
+}
+
+/// Join row naming one rule waived by an override.
+///
+/// A table rather than a `String[]` of ids so the rule can be joined for display
+/// and so deleting a rule cannot leave a dangling id behind that reads as a
+/// waiver of something unknown. `ruleName` is kept alongside for the same reason
+/// `blockedReason` is.
+model BusinessRuleOverrideRule {
+  id         String  @id @default(cuid())
+  overrideId String
+  /// Nullable so deleting a rule can null it rather than cascade-deleting the
+  /// audit row. A waiver of a rule that no longer exists then matches nothing at
+  /// the gate, which is correct — there is nothing left to waive.
+  ruleId     String?
+  /// The rule's name when waived, so a deleted rule still reads correctly.
+  ruleName   String
+
+  override BusinessRuleOverride @relation(fields: [overrideId], references: [id], onDelete: Cascade)
+  rule     BusinessRule?        @relation(fields: [ruleId], references: [id], onDelete: SetNull)
+
+  @@unique([overrideId, ruleId])
+  @@index([ruleId])
+}
+
+/// Reusable HTML email body for workflow SEND_EMAIL steps.
+///
+/// Workflow steps used to carry their HTML inline in the step config, which put
+/// markup in a JSON editor and meant the same wording had to be re-pasted into
+/// every workflow that sent it. A step now references a template by `key` and
+/// the stored subject/html/text are rendered with the run's `{{ }}` context.
+///
+/// Named `EmailTemplate` rather than `Template` because `Template` in this
+/// schema already means a reusable *document* for signing.
+model EmailTemplate {
+  id             String  @id @default(cuid())
+  organizationId Int
+  /// Stable slug referenced from workflow JSON, e.g. "invoice-received".
+  /// Human-readable on purpose — this is what an author types into a step.
+  key            String
+  name           String
+  description    String?
+  /// Subject line. Supports the same {{ path }} templating as the body.
+  subject        String
+  /// HTML body. Supports {{ path }} templating.
+  html           String  @db.Text
+  /// Optional plaintext alternative; falls back to HTML with tags stripped.
+  text           String? @db.Text
+
+  createdById Int?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  organization Organization @relation("OrgEmailTemplates", fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy    User?        @relation("UserCreatedEmailTemplates", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@unique([organizationId, key])
+  @@index([organizationId])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Microsoft Teams integration
+//
+// Everything here is prefixed `MsTeams` to keep it distinct from HubSign's own
+// `Team` workspace models above — "team" is badly overloaded once Microsoft is
+// in the picture. `msTeamId` is a Microsoft Teams team; `teamId` elsewhere in
+// this schema is always a HubSign team.
+//
+// An org connects Teams once (MsTeamsConnection) and then attaches one or more
+// destinations (MsTeamsChannelLink). Two transports exist and render the same
+// Adaptive Cards:
+//
+//   WEBHOOK — a Power Automate "when a webhook request is received" URL. Zero
+//             setup, works for self-hosters, but fire-and-forget: a posted card
+//             can never be edited, so live trackers are unavailable.
+//   BOT     — Azure Bot Service. Requires app registration + a Teams admin to
+//             install the app, but unlocks in-place card updates (the live
+//             tracker) and Action.Execute buttons.
+//
+// Office 365 Connectors / the legacy MessageCard format are deliberately NOT
+// supported — Microsoft is retiring them.
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum MsTeamsTransport {
+  WEBHOOK
+  BOT
+}
+
+enum MsTeamsDeliveryStatus {
+  SUCCESS
+  FAILED
+}
+
+/// One Microsoft Teams connection per HubSign organization.
+model MsTeamsConnection {
+  id             String           @id @default(cuid())
+  organizationId Int              @unique
+  transport      MsTeamsTransport @default(WEBHOOK)
+  /// AAD tenant that installed the bot. Always null for WEBHOOK transport.
+  tenantId       String?
+  enabled        Boolean          @default(true)
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  channels MsTeamsChannelLink[]
+}
+
+/// A destination a connection posts to — one Teams channel, or one webhook URL.
+model MsTeamsChannelLink {
+  id           String            @id @default(cuid())
+  connectionId String
+  connection   MsTeamsConnection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+
+  /// Display label, e.g. "Acme Corp > #contracts".
+  name String
+
+  /// WEBHOOK transport: the Power Automate flow URL. Null for BOT transport.
+  webhookUrl String?
+
+  /// BOT transport: Bot Connector addressing captured at link time. `serviceUrl`
+  /// is only ever written from a signature-verified inbound activity.
+  conversationId String?
+  serviceUrl     String?
+  /// Microsoft Teams team id (NOT a HubSign Team.id).
+  msTeamId       String?
+  /// Microsoft Teams channel id.
+  msChannelId    String?
+
+  /// WorkflowEventKey values that post here. Empty array = every event.
+  events String[]
+
+  /// Post one live status card per document and edit it in place as recipients
+  /// act. Requires BOT transport; ignored on WEBHOOK.
+  tracker Boolean @default(false)
+
+  /// Post a recurring summary card. `digestCron` is a 5-field cron expression
+  /// evaluated by the same parser the scheduled workflows use.
+  digest          Boolean   @default(false)
+  digestCron      String?
+  digestTimezone  String    @default("UTC")
+  digestLastRunAt DateTime?
+
+  enabled   Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  cards      MsTeamsCardRef[]
+  deliveries MsTeamsDelivery[]
+
+  /// A conversation may only be linked once per connection. Postgres treats
+  /// NULLs as distinct, so WEBHOOK links (conversationId = null) are unaffected.
+  @@unique([connectionId, conversationId])
+  @@index([connectionId])
+}
+
+/// Pointer to a posted tracker card so later events can PUT an updated copy over
+/// it. One card per (channel, document). BOT transport only.
+model MsTeamsCardRef {
+  id            String             @id @default(cuid())
+  channelLinkId String
+  channelLink   MsTeamsChannelLink @relation(fields: [channelLinkId], references: [id], onDelete: Cascade)
+
+  documentId     Int
+  /// Bot Connector activity id returned when the card was first posted.
+  activityId     String
+  conversationId String
+  serviceUrl     String
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([channelLinkId, documentId])
+  @@index([documentId])
+}
+
+/// Delivery audit log — the Microsoft Teams analogue of WebhookCall.
+model MsTeamsDelivery {
+  id            String             @id @default(cuid())
+  channelLinkId String
+  channelLink   MsTeamsChannelLink @relation(fields: [channelLinkId], references: [id], onDelete: Cascade)
+
+  event        String
+  status       MsTeamsDeliveryStatus
+  transport    MsTeamsTransport
+  requestBody  Json
+  responseCode Int?
+  responseBody Json?
+  error        String?
+  createdAt    DateTime              @default(now())
+
+  @@index([channelLinkId, createdAt])
+}
+
+/// Short-lived, single-use handle binding a Teams conversation to a HubSign org.
+///
+/// The bot posts a card containing a deep link carrying this row's `id` as an
+/// opaque `state`. An org admin follows it while authenticated in HubSign and
+/// confirms the binding, at which point an MsTeamsChannelLink is created and the
+/// row is consumed. `id` is a 32-byte CSPRNG value, not a cuid.
+model MsTeamsLinkRequest {
+  id String @id
+
+  tenantId         String
+  conversationId   String
+  serviceUrl       String
+  msTeamId         String?
+  msChannelId      String?
+  channelName      String?
+  /// Activity id of the prompt card, so it can be rewritten to "✅ Linked".
+  promptActivityId String?
+
+  expiresAt  DateTime
+  consumedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([expiresAt])
 }

@@ -11,9 +11,11 @@
 
 import { prisma } from '@documenso/prisma';
 
+import { NEXT_PUBLIC_WEBAPP_URL } from '../../constants/app';
 import { jobs } from '../../jobs/client';
 import type { TWorkflowRunContext } from '../../types/workflow';
 import { WORKFLOW_EVENT_KEYS, ZWorkflowDefinitionSchema } from '../../types/workflow';
+import { dispatchMsTeamsEvent } from '../ms-teams/dispatch';
 import { evaluateCondition } from './logic';
 import { resolveOrganizationId } from './resolve-organization-id';
 
@@ -52,7 +54,13 @@ export const enqueueWorkflowRun = async ({
 };
 
 /**
- * Dispatch all matching EVENT workflows for an organization.
+ * Dispatch all matching EVENT workflows for an organization, and fan the event
+ * out to any other org-scoped subscribers.
+ *
+ * Despite the name, this is the organization event bus: every dispatch site
+ * (eSign via `triggerWorkflowEvent`, the two DMS sites, the two inbox sites)
+ * funnels through here, so subscribers other than the workflow engine hook in at
+ * this one point rather than at five.
  */
 export const triggerWorkflows = async ({
   event,
@@ -63,6 +71,11 @@ export const triggerWorkflows = async ({
   organizationId: number;
   data: Record<string, unknown>;
 }): Promise<void> => {
+  // MUST stay above the early return below: an organization can have Teams
+  // channels and zero workflows, and its notifications would silently never fire.
+  // Non-fatal by contract — dispatchMsTeamsEvent swallows its own errors.
+  await dispatchMsTeamsEvent({ event, organizationId, data });
+
   const workflows = await prisma.workflow.findMany({
     where: {
       organizationId,
@@ -78,6 +91,29 @@ export const triggerWorkflows = async ({
 
   const now = new Date().toISOString();
 
+  // Email templates routinely sign off with `{{organization.name}}`; without it
+  // the placeholder renders empty and the mail goes out reading "Sent
+  // automatically by ." Fetched once per dispatch, and only after the
+  // no-workflows early return above.
+  const organizationRecord = await prisma.organization.findUnique({
+    where: { id: organizationId },
+    select: { id: true, name: true, slug: true, inboxEmail: true },
+  });
+
+  /**
+   * What `{{organization.*}}` resolves to inside a step.
+   *
+   * `inboxEmail` and `url` are here so a template can address the organization's
+   * own AP mailbox and link back into the app without the address being typed
+   * into each workflow — which would have to be edited in every one of them the
+   * day it changes. An unresolvable placeholder renders as empty string and the
+   * email silently goes nowhere, so anything a template needs has to be present
+   * here rather than assumed.
+   */
+  const organization = organizationRecord
+    ? { ...organizationRecord, url: NEXT_PUBLIC_WEBAPP_URL() }
+    : { id: organizationId, url: NEXT_PUBLIC_WEBAPP_URL() };
+
   for (const workflow of workflows) {
     const parsed = ZWorkflowDefinitionSchema.safeParse(workflow.definition);
 
@@ -91,7 +127,7 @@ export const triggerWorkflows = async ({
       trigger: parsed.data.trigger,
       payload: data,
       document: data,
-      organization: { id: organizationId },
+      organization,
       now,
     };
 

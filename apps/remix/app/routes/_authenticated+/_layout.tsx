@@ -12,9 +12,12 @@ import { SITE_SETTINGS_BANNER_ID } from '@documenso/lib/server-only/site-setting
 import { AppBanner } from '~/components/general/app-banner';
 import { AppBottomNav } from '~/components/general/app-bottom-nav';
 import { AppSidebar } from '~/components/general/app-sidebar';
+import { AubreyFab } from '~/components/general/aubrey/aubrey-fab';
 import { AppTopbar } from '~/components/general/app-topbar';
+import { ConsoleShell } from '~/components/general/console-shell';
 import { OrgBrandingProvider } from '~/components/general/org-branding-provider';
 import { PushAutoSync } from '~/components/general/push-auto-sync';
+import { PushNotificationBanner } from '~/components/general/push-notification-banner';
 import { VerifyEmailBanner } from '~/components/general/verify-email-banner';
 
 import type { Route } from './+types/_layout';
@@ -57,7 +60,8 @@ export default function Layout({ loaderData }: Route.ComponentProps) {
     <LimitsProvider initialValue={limits}>
       <div id="portal-header"></div>
 
-      {!user.emailVerified && <VerifyEmailBanner email={user.email} />}
+      <VerifyEmailBanner email={user.email} isEmailVerified={Boolean(user.emailVerified)} />
+      <PushNotificationBanner />
       {banner && <AppBanner banner={banner} />}
 
       <div className="sidebar-layout">
@@ -72,12 +76,18 @@ export default function Layout({ loaderData }: Route.ComponentProps) {
           <AppTopbar onHamburgerClick={() => setIsSidebarOpen(true)} />
 
           <main className="flex-1 px-3.5 pb-[90px] pt-3.5 sm:px-5 sm:pb-5 sm:pt-5">
-            <Outlet />
+            {/* Tab strips and console rails are applied here, from the
+                registries in `nav-config.tsx`, so no route file has to opt in
+                and none can drift out of sync with the sidebar. */}
+            <ConsoleShell>
+              <Outlet />
+            </ConsoleShell>
           </main>
         </div>
       </div>
 
       <AppBottomNav />
+      <AubreyFab />
       <PushAutoSync />
       <OrgBrandingProvider />
     </LimitsProvider>
