@@ -49,6 +49,40 @@ const STRIPE_APIS = [
   'https://merchant-ui-api.stripe.com',
 ];
 
+/**
+ * Object-storage origin(s) the browser fetches files from directly.
+ *
+ * Uploads use the S3 transport (`NEXT_PUBLIC_UPLOAD_TRANSPORT=s3`), and the
+ * client pulls document PDFs with a cross-origin `fetch()` to a presigned URL
+ * (see `packages/lib/universal/upload/get-file.ts`). Without the bucket's
+ * origin in `connect-src`, every document view and every Download fires a
+ * `connect-src` violation — harmless under report-only, but a total break of
+ * PDF viewing and downloads the moment the policy is enforced.
+ *
+ * Derived from the instance's own upload config so each deployment allows only
+ * its own storage host, and disk-transport instances add nothing.
+ */
+const uploadConnectSrc = (): string[] => {
+  const origins = new Set<string>();
+
+  for (const value of [
+    env('NEXT_PRIVATE_UPLOAD_ENDPOINT'),
+    env('NEXT_PRIVATE_UPLOAD_DISTRIBUTION_DOMAIN'),
+  ]) {
+    if (!value) {
+      continue;
+    }
+
+    try {
+      origins.add(new URL(value).origin);
+    } catch {
+      // Ignore a malformed endpoint/domain rather than break the whole policy.
+    }
+  }
+
+  return [...origins];
+};
+
 export type CspMode = 'enforce' | 'report-only' | 'off';
 
 /**
@@ -99,7 +133,14 @@ const buildCspDirectives = (nonce?: string): Record<string, string[]> => ({
   'img-src': ["'self'", 'data:', 'blob:', 'https:'],
   'media-src': ["'self'", 'data:', 'blob:'],
 
-  'connect-src': ["'self'", PLAUSIBLE, GOOGLE_APIS, ...STRIPE_APIS, TURNSTILE],
+  'connect-src': [
+    "'self'",
+    PLAUSIBLE,
+    GOOGLE_APIS,
+    ...STRIPE_APIS,
+    TURNSTILE,
+    ...uploadConnectSrc(),
+  ],
 
   // pdf.js ships its worker as a bundled asset but falls back to a blob worker.
   'worker-src': ["'self'", 'blob:'],
