@@ -13,6 +13,21 @@ import handle from 'hono-react-router-adapter/node';
 import server from './hono/server/router.js';
 import * as build from './index.js';
 
+// Never serve a stale app shell. The SSR HTML document references content-hashed
+// asset bundles; browsers were heuristically caching the document (it ships no
+// Cache-Control), so after a deploy a returning browser kept running the OLD JS
+// (seen on CBL: a cached get-file.js kept fetching Wasabi directly even after the
+// upload-proxy build shipped). Force revalidation of HTML documents only — the
+// hashed assets below stay immutably cached, so this costs one small conditional
+// request per navigation, not a re-download of the app.
+server.use(async (c, next) => {
+  await next();
+  const contentType = c.res.headers.get('content-type') || '';
+  if (contentType.includes('text/html')) {
+    c.res.headers.set('Cache-Control', 'no-cache');
+  }
+});
+
 server.use(
   serveStatic({
     root: 'build/client',
