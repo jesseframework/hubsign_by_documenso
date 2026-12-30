@@ -2,6 +2,8 @@ import { DocumentDataType } from '@prisma/client';
 import { base64 } from '@scure/base';
 import { match } from 'ts-pattern';
 
+import { env } from '@documenso/lib/utils/env';
+
 export type GetFileOptions = {
   type: DocumentDataType;
   data: string;
@@ -30,6 +32,21 @@ const getFileFromBytes64 = (data: string) => {
 };
 
 const getFileFromS3 = async (key: string) => {
+  // Upload-proxy mode: stream the bytes through the app's own origin instead of
+  // fetching S3/Wasabi directly. Required on networks that block or SSL-inspect
+  // the S3 endpoint (the browser sees ERR_SSL_PROTOCOL_ERROR on the direct GET).
+  if (env('NEXT_PUBLIC_UPLOAD_PROXY') === 'true') {
+    const response = await fetch(`/api/files/proxy-get?key=${encodeURIComponent(key)}`, {
+      method: 'GET',
+    });
+
+    if (!response.ok) {
+      throw new Error(`Failed to get file "${key}", failed with status code ${response.status}`);
+    }
+
+    return new Uint8Array(await response.arrayBuffer());
+  }
+
   const getPresignedUrlResponse = await fetch(`/api/files/presigned-get-url`, {
     method: 'POST',
     headers: {

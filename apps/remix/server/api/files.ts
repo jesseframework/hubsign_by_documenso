@@ -26,6 +26,7 @@ import { stripFieldLabel } from '@documenso/lib/universal/reference-number';
 import { getFileServerSide } from '@documenso/lib/universal/upload/get-file.server';
 import { putFileServerSide } from '@documenso/lib/universal/upload/put-file.server';
 import {
+  getObjectStream,
   getPresignGetUrl,
   getPresignPostUrl,
 } from '@documenso/lib/universal/upload/server-actions';
@@ -229,6 +230,71 @@ export const filesRoute = new Hono<HonoEnv>()
       console.error(err);
 
       throw new AppError(AppErrorCode.UNKNOWN_ERROR);
+    }
+  })
+  /**
+   * Upload-proxy DOWNLOAD path. Streams an object's bytes through this origin so
+   * the browser never connects to S3/Wasabi directly. Enabled per-instance via
+   * NEXT_PUBLIC_UPLOAD_PROXY (the client switches get-file.ts onto this route).
+   *
+   * Access parity with /presigned-get-url: keyed by an opaque random S3 key and
+   * not session-gated, so the signer (no account) flow keeps working. It only
+   * reads; it never lists or writes.
+   */
+  .get('/proxy-get', async (c) => {
+    const key = c.req.query('key');
+
+    if (!key) {
+      return c.json({ error: 'Missing key' }, 400);
+    }
+
+    try {
+      const { body, contentType, contentLength } = await getObjectStream(key);
+
+      c.header('Content-Type', contentType);
+      if (contentLength !== undefined) {
+        c.header('Content-Length', String(contentLength));
+      }
+      // Signed documents — never let a shared cache hold the bytes.
+      c.header('Cache-Control', 'private, no-store');
+
+      return c.body(body);
+    } catch (err) {
+      console.error(err);
+      throw new AppError(AppErrorCode.UNKNOWN_ERROR);
+    }
+  })
+  /**
+   * Upload-proxy UPLOAD path. Receives the file on this origin and streams it up
+   * to S3 server-side, so the browser never PUTs to Wasabi directly. Enabled per
+   * instance via NEXT_PUBLIC_UPLOAD_PROXY (the client switches put-file.ts onto
+   * this route). Session-gated + size-capped, matching /upload-dms.
+   */
+  .post('/proxy-put', async (c) => {
+    try {
+      const session = await getOptionalSession(c.req.raw);
+
+      if (!session.isAuthenticated) {
+        return c.json({ error: 'Unauthorized' }, 401);
+      }
+
+      const formData = await c.req.formData();
+      const file = formData.get('file') as File | null;
+
+      if (!file) {
+        return c.json({ error: 'No file provided' }, 400);
+      }
+
+      if (file.size > APP_DOCUMENT_UPLOAD_SIZE_LIMIT * 1024 * 1024) {
+        return c.json({ error: 'File too large' }, 400);
+      }
+
+      const { type, data } = await putFileServerSide(file);
+
+      return c.json({ type, data });
+    } catch (err) {
+      console.error(err);
+      return c.json({ error: 'Upload failed' }, 500);
     }
   })
   // DMS generic file upload — accepts any file type (not just PDF)

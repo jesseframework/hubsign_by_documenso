@@ -89,6 +89,41 @@ export const getPresignGetUrl = async (key: string) => {
 };
 
 /**
+ * Streams an object's bytes from S3 through the app's own origin.
+ *
+ * Used by the upload-proxy download path (`GET /api/files/proxy-get`) so the
+ * browser never connects to the S3/Wasabi endpoint directly — required on
+ * networks that block or SSL-inspect it (ERR_SSL_PROTOCOL_ERROR). Returns a web
+ * ReadableStream so the handler can pipe it to the response without buffering the
+ * whole file in memory.
+ */
+export const getObjectStream = async (key: string) => {
+  const client = getS3Client();
+
+  const response = await client.send(
+    new GetObjectCommand({
+      Bucket: env('NEXT_PRIVATE_UPLOAD_BUCKET'),
+      Key: key,
+    }),
+  );
+
+  if (!response.Body) {
+    throw new Error(`Object not found for key "${key}"`);
+  }
+
+  // aws-sdk v3 Node runtime: Body exposes transformToWebStream().
+  const body = (
+    response.Body as { transformToWebStream: () => ReadableStream }
+  ).transformToWebStream();
+
+  return {
+    body,
+    contentType: response.ContentType ?? 'application/octet-stream',
+    contentLength: response.ContentLength,
+  };
+};
+
+/**
  * Uploads a file to S3.
  */
 export const uploadS3File = async (file: File) => {

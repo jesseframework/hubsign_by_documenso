@@ -67,6 +67,29 @@ const putFileInDatabase = async (file: File) => {
 };
 
 const putFileInS3 = async (file: File) => {
+  // Upload-proxy mode: push the file to the app's own origin, which streams it to
+  // S3 server-side — so the browser never PUTs to S3/Wasabi directly. Required on
+  // networks that block or SSL-inspect the S3 endpoint (ERR_SSL_PROTOCOL_ERROR).
+  if (env('NEXT_PUBLIC_UPLOAD_PROXY') === 'true') {
+    const formData = new FormData();
+    formData.append('file', file as unknown as Blob, file.name);
+
+    const response = await fetch(`${NEXT_PUBLIC_WEBAPP_URL()}/api/files/proxy-put`, {
+      method: 'POST',
+      body: formData,
+    });
+
+    if (!response.ok) {
+      throw new Error(
+        `Failed to upload file "${file.name}", failed with status code ${response.status}`,
+      );
+    }
+
+    const { type, data } = await response.json();
+
+    return { type, data };
+  }
+
   const getPresignedUrlResponse = await fetch(
     `${NEXT_PUBLIC_WEBAPP_URL()}/api/files/presigned-post-url`,
     {
